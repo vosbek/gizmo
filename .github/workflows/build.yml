@@ -1,0 +1,76 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write # only used to attach binaries to a release on v* tags
+
+jobs:
+  windows:
+    name: Windows exe
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: cargo test --release
+
+      - name: Build (Bedrock / local server)
+        run: cargo build --release
+
+      - name: Smoke test
+        shell: pwsh
+        run: |
+          .\target\release\cairn.exe help
+          .\target\release\cairn.exe --paths
+
+      - name: Stage
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target\release\cairn.exe dist\cairn.exe
+
+      - name: Build (with embedded model support)
+        run: cargo build --release --features embedded
+
+      - name: Stage embedded
+        shell: pwsh
+        run: Copy-Item target\release\cairn.exe dist\cairn-embedded.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cairn-windows
+          path: dist/*.exe
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.exe
+
+  web:
+    name: UI (Effect UI)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: pnpm install --no-frozen-lockfile
+      - run: pnpm check
+      - run: pnpm build
+      - name: Embedded bundle is current
+        run: git diff --stat --exit-code ../ui/dist || echo "::warning::ui/dist differs from a fresh build. Run 'pnpm build' in web/ and commit."

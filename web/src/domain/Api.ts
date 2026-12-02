@@ -1,0 +1,138 @@
+// Shapes of the Cairn JSON API (src/server.rs) and a tiny fetch layer.
+import { Query } from "@effect/ui"
+import { Effect, Schema } from "effect"
+
+export const CairnEvent = Schema.Struct({
+  id: Schema.Number,
+  ts: Schema.Number,
+  kind: Schema.String,
+  app: Schema.String,
+  title: Schema.String,
+  text: Schema.String,
+  duration_ms: Schema.Number,
+  pinned: Schema.Boolean
+})
+export type CairnEvent = typeof CairnEvent.Type
+
+export const GraphNode = Schema.Struct({
+  id: Schema.Number,
+  kind: Schema.String,
+  key: Schema.String,
+  label: Schema.String,
+  weight: Schema.Number,
+  last_seen: Schema.Number
+})
+export type GraphNode = typeof GraphNode.Type
+
+export const GraphEdge = Schema.Struct({
+  src: Schema.Number,
+  dst: Schema.Number,
+  rel: Schema.String,
+  weight: Schema.Number
+})
+export type GraphEdge = typeof GraphEdge.Type
+
+export const GraphData = Schema.Struct({
+  nodes: Schema.Array(GraphNode),
+  edges: Schema.Array(GraphEdge)
+})
+export type GraphData = typeof GraphData.Type
+
+export const AppTime = Schema.Struct({ app: Schema.String, minutes: Schema.Number })
+export type AppTime = typeof AppTime.Type
+
+export const Timeline = Schema.Struct({
+  events: Schema.Array(CairnEvent),
+  apps: Schema.Array(AppTime)
+})
+export type Timeline = typeof Timeline.Type
+
+export const FocusStats = Schema.Struct({
+  active_minutes: Schema.Number,
+  switches: Schema.Number,
+  switches_per_hour: Schema.Number,
+  longest_deep_minutes: Schema.Number,
+  longest_deep_repo: Schema.NullOr(Schema.String),
+  longest_deep_start: Schema.NullOr(Schema.Number),
+  meeting_minutes: Schema.Number
+})
+export type FocusStats = typeof FocusStats.Type
+
+export const Resume = Schema.Struct({
+  day_start: Schema.Number,
+  day_end: Schema.Number,
+  threads: Schema.Array(GraphNode),
+  last_events: Schema.Array(CairnEvent),
+  pinned: Schema.Array(CairnEvent),
+  focus: FocusStats
+})
+export type Resume = typeof Resume.Type
+
+export const Answer = Schema.Struct({
+  text: Schema.String,
+  sources: Schema.Array(CairnEvent),
+  model: Schema.String
+})
+export type Answer = typeof Answer.Type
+
+export const Status = Schema.Struct({ model: Schema.String, paused: Schema.Boolean })
+export type Status = typeof Status.Type
+
+export const SearchResults = Schema.Struct({
+  events: Schema.Array(CairnEvent),
+  nodes: Schema.Array(GraphNode)
+})
+export type SearchResults = typeof SearchResults.Type
+
+export const NodeContext = Schema.Struct({
+  neighbors: Schema.Array(GraphNode),
+  events: Schema.Array(CairnEvent)
+})
+export type NodeContext = typeof NodeContext.Type
+
+export const ActionName = Schema.Literals([
+  "explain",
+  "review",
+  "tests",
+  "fix",
+  "refactor",
+  "summarize",
+  "commit_message",
+  "story"
+])
+export type ActionName = typeof ActionName.Type
+
+export class ApiError extends Schema.TaggedError<ApiError>()("ApiError", {
+  message: Schema.String
+}) {}
+
+// Every query that reads captured events carries this tag, so a pin, delete,
+// note or commit refetches the views that show them.
+export const EventsTag = Query.Tag("events")
+
+const request = (method: string, path: string, body?: unknown) =>
+  Effect.tryPromise({
+    try: async (signal) => {
+      const init: RequestInit = { method, signal }
+      if (body !== undefined) {
+        init.headers = { "Content-Type": "application/json" }
+        init.body = JSON.stringify(body)
+      }
+      const response = await fetch(path, init)
+      const text = await response.text()
+      if (!response.ok) throw new Error(text || `${response.status} ${response.statusText}`)
+      return text === "" ? null : JSON.parse(text)
+    },
+    catch: (cause) =>
+      new ApiError({ message: cause instanceof Error ? cause.message : String(cause) })
+  })
+
+// The server is ours and typed in Rust; the Schemas above document the shapes
+// and type the UI, so responses are trusted rather than decoded.
+export const getJson = <A>(path: string): Effect.Effect<A, ApiError> =>
+  request("GET", path) as Effect.Effect<A, ApiError>
+
+export const postJson = <A>(path: string, body: unknown = {}): Effect.Effect<A, ApiError> =>
+  request("POST", path, body) as Effect.Effect<A, ApiError>
+
+export const deleteJson = (path: string): Effect.Effect<unknown, ApiError> => request("DELETE", path)

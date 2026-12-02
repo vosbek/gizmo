@@ -1,0 +1,210 @@
+// Root: header with live status and the capture switch, a tab rail, and the
+// five pages. Pages are kept alive so a half-written paste or a settled graph
+// survives switching tabs. A page opened *with* something (a clip, a node, a
+// question) is re-keyed so it starts fresh with that seed.
+import { ApiError, postJson } from "#domain/Api"
+import { GetStatus } from "#queries/Cairn"
+import { Command, Component, Head, UiSchema } from "@effect/ui"
+import { Switch, Tabs } from "@effect/ui-kit"
+import { Html, HtmlSubscription } from "@effect/ui/html"
+import { Effect, Schema } from "effect"
+import { AsyncResult } from "effect/reactivity"
+import { AskPage } from "./pages/AskPage.ts"
+import { GraphPage } from "./pages/GraphPage.ts"
+import { SearchPage } from "./pages/SearchPage.ts"
+import { TodayPage } from "./pages/TodayPage.ts"
+import { WorkbenchPage } from "./pages/WorkbenchPage.ts"
+
+const TABS = [
+  { value: "today", label: "Today", key: "1" },
+  { value: "work", label: "Workbench", key: "2" },
+  { value: "ask", label: "Ask", key: "3" },
+  { value: "graph", label: "Graph", key: "4" },
+  { value: "search", label: "Search", key: "5" }
+] as const
+
+const Seed = Schema.Struct({ n: Schema.Number, text: Schema.String })
+const NodeSeed = Schema.Struct({ n: Schema.Number, id: Schema.NullOr(Schema.Number) })
+
+export const AppMessage = UiSchema.TaggedEnum({
+  SelectedTab: { value: Schema.String },
+  PressedShortcut: { tab: Schema.String },
+  ToggledCapture: { checked: Schema.Boolean },
+  CompletedSetPaused: {},
+  FailedSetPaused: { reason: Schema.String },
+  RequestedWorkbenchPage: { text: Schema.String },
+  RequestedGraphPage: { id: Schema.Number },
+  RequestedAskPage: { question: Schema.String },
+  RequestedSearchPage: { q: Schema.String }
+})
+
+export class SetPaused extends Command.Service<SetPaused>()("cairn/SetPaused", {
+  args: { paused: Schema.Boolean },
+  success: AppMessage,
+  mode: "switch"
+}) {
+  static readonly layer = this.toLayer(({ paused }) =>
+    postJson("/api/pause", { paused }).pipe(
+      Effect.match({
+        onSuccess: () => AppMessage.CompletedSetPaused(),
+        onFailure: (e: ApiError) => AppMessage.FailedSetPaused({ reason: e.message })
+      })
+    )
+  )
+}
+
+const AppModel = Schema.Struct({
+  tab: Schema.String,
+  // What the user last asked for, shown until the server confirms it.
+  paused: Schema.NullOr(Schema.Boolean),
+  work: Seed,
+  ask: Seed,
+  search: Seed,
+  graph: NodeSeed
+})
+
+const bump = <A extends { readonly n: number }>(seed: A, patch: Omit<A, "n">): A => ({ ...seed, ...patch, n: seed.n + 1 })
+
+export const App = Html.component({
+  name: "App",
+  model: AppModel,
+  message: AppMessage,
+  queries: { status: { query: GetStatus, args: () => ({}) } }
+}).make({
+  init: () => ({
+    tab: "today",
+    paused: null,
+    work: { n: 0, text: "" },
+    ask: { n: 0, text: "" },
+    search: { n: 0, text: "" },
+    graph: { n: 0, id: null }
+  }),
+  update: {
+    SelectedTab: ($, { value }) => $.evolve({ tab: value }),
+    PressedShortcut: ($, { tab }) => $.evolve({ tab }),
+    ToggledCapture: ($, { checked }) => $.evolve({ paused: !checked }).run(SetPaused.make({ paused: !checked })),
+    CompletedSetPaused: ($) => $.model,
+    FailedSetPaused: ($) => $.evolve({ paused: null }),
+    RequestedWorkbenchPage: ($, { text }) => $.evolve({ tab: "work", work: bump($.model.work, { text }) }),
+    RequestedGraphPage: ($, { id }) => $.evolve({ tab: "graph", graph: bump($.model.graph, { id }) }),
+    RequestedAskPage: ($, { question }) => $.evolve({ tab: "ask", ask: bump($.model.ask, { text: question }) }),
+    RequestedSearchPage: ($, { q }) => $.evolve({ tab: "search", search: bump($.model.search, { text: q }) })
+  },
+  subscriptions: () => [
+    // Alt+1…5 jumps between pages from anywhere, including inside a text box.
+    HtmlSubscription.onDocument("keydown", ({ alt, key }) => {
+      const tab = TABS.find((t) => t.key === key)
+      return alt && tab !== undefined ? AppMessage.PressedShortcut({ tab: tab.value }) : undefined
+    }, { preventDefault: true })
+  ],
+  head: ({ model }) => [Head.title(`Cairn · ${TABS.find((t) => t.value === model.tab)?.label ?? ""}`)],
+  view: (h, model) => {
+    const status = h.queries.status
+    const online = AsyncResult.isSuccess(status)
+    const serverPaused = online ? status.value.paused : false
+    const capturing = !(model.paused ?? serverPaused)
+    return h.div.class("shell").children(
+      h.header.class("topbar").children(
+        h.div.class("brand").children(
+          h.svg.attrs({ viewBox: "0 0 32 32", width: "22", height: "22", "aria-hidden": "true" }).children(
+            h.ellipse.attrs({ cx: "16", cy: "25", rx: "12", ry: "5" }),
+            h.ellipse.attrs({ cx: "16", cy: "16", rx: "9", ry: "4.2" }),
+            h.ellipse.attrs({ cx: "16", cy: "8.5", rx: "6", ry: "3.6" })
+          ),
+          h.span.children("Cairn")
+        ),
+        h.span.class("model mono").children(
+          online ? status.value.model : AsyncResult.isFailure(status) ? "offline" : "…"
+        ),
+        h.span.class("spacer"),
+        Switch(h, {
+          props: { checked: capturing },
+          onToggle: ({ checked }) => AppMessage.ToggledCapture({ checked }),
+          view: (parts) =>
+            h.label.class("capture").children(
+              h.span.class("capture-dot", capturing ? "on" : "off").attr("aria-hidden", "true"),
+              capturing ? "Capturing" : "Paused",
+              parts.root(h.button.class("switch")).children(parts.thumb(h.span.class("thumb")))
+            )
+        })
+      ),
+      Tabs(h, {
+        key: "nav",
+        props: { value: model.tab, tabs: TABS.map((t) => ({ value: t.value })), orientation: "vertical" },
+        onEmit: { Selected: ({ value }) => AppMessage.SelectedTab({ value }) },
+        view: (tabs) =>
+          tabs.root(h.div.class("body")).children(
+            h.nav.class("rail").children(
+              tabs.list(h.div.class("rail-list").attr("aria-label", "Pages")).children(
+                TABS.map((t) =>
+                  tabs.tab({ element: h.button.key(t.value).class("rail-tab"), value: t.value }).children(
+                    h.span.children(t.label),
+                    h.kbd.class("rail-key").children(`Alt ${t.key}`)
+                  )
+                )
+              ),
+              h.div.class("rail-foot small").children(
+                h.p.children(h.kbd("Ctrl"), "+", h.kbd("Alt"), "+", h.kbd("Space"), h.br, "open from anywhere"),
+                h.p.children(h.kbd("Ctrl"), "+", h.kbd("Alt"), "+", h.kbd("K"), h.br, "stash the clipboard")
+              )
+            ),
+            h.main.class("main").children(
+              tabs.panel({ element: h.div, value: "today" })?.children(
+                h.keepAlive((s) =>
+                  TodayPage(s, {
+                    key: "today",
+                    onEmit: {
+                      RequestedGraph: ({ id }) => AppMessage.RequestedGraphPage({ id }),
+                      RequestedWorkbench: ({ text }) => AppMessage.RequestedWorkbenchPage({ text })
+                    }
+                  })
+                )
+              ),
+              tabs.panel({ element: h.div, value: "work" })?.children(
+                h.keepAlive(
+                  ({ key, model }) => key === `work-${model.work.n}`,
+                  (s) => WorkbenchPage(s, { key: `work-${model.work.n}`, props: { initialText: model.work.text } })
+                )
+              ),
+              tabs.panel({ element: h.div, value: "ask" })?.children(
+                h.keepAlive(
+                  ({ key, model }) => key === `ask-${model.ask.n}`,
+                  (s) =>
+                    AskPage(s, {
+                      key: `ask-${model.ask.n}`,
+                      props: { initialQuestion: model.ask.text },
+                      onEmit: { RequestedOpenEvent: ({ id }) => AppMessage.RequestedSearchPage({ q: `#${id}` }) }
+                    })
+                )
+              ),
+              tabs.panel({ element: h.div, value: "graph" })?.children(
+                h.keepAlive(
+                  ({ key, model }) => key === `graph-${model.graph.n}`,
+                  (s) =>
+                    GraphPage(s, {
+                      key: `graph-${model.graph.n}`,
+                      props: { initialSelected: model.graph.id },
+                      onEmit: { RequestedAsk: ({ question }) => AppMessage.RequestedAskPage({ question }) }
+                    })
+                )
+              ),
+              tabs.panel({ element: h.div, value: "search" })?.children(
+                h.keepAlive(
+                  ({ key, model }) => key === `search-${model.search.n}`,
+                  (s) =>
+                    SearchPage(s, {
+                      key: `search-${model.search.n}`,
+                      props: { initialQuery: model.search.text },
+                      onEmit: {
+                        RequestedWorkbench: ({ text }) => AppMessage.RequestedWorkbenchPage({ text }),
+                        RequestedGraph: ({ id }) => AppMessage.RequestedGraphPage({ id })
+                      }
+                    })
+                )
+              )
+            )
+          )
+      })
+    )
+  }
+}).pipe(Component.provide([GetStatus.layer, SetPaused.layer]))

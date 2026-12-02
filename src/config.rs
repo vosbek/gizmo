@@ -1,0 +1,226 @@
+//! Configuration: `%APPDATA%\cairn\config.toml` on Windows (created on first run).
+
+use anyhow::{Context, Result};
+use directories::ProjectDirs;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    /// Port for the local UI/API. Always bound to 127.0.0.1.
+    pub port: u16,
+    pub capture: CaptureConfig,
+    pub privacy: PrivacyConfig,
+    pub llm: LlmConfig,
+    pub hotkeys: HotkeyConfig,
+}
+
+/// Global hotkeys, e.g. "ctrl+alt+Space", "shift+alt+KeyK". Empty disables one.
+/// Defaults avoid VS Code / IntelliJ / Office bindings.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HotkeyConfig {
+    pub open: String,
+    pub stash_clipboard: String,
+}
+
+impl Default for HotkeyConfig {
+    fn default() -> Self {
+        Self {
+            open: "ctrl+alt+Space".into(),
+            stash_clipboard: "ctrl+alt+KeyK".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CaptureConfig {
+    pub enabled: bool,
+    /// How often to sample the foreground window and clipboard.
+    pub poll_ms: u64,
+    /// Seconds of no keyboard/mouse input before you're treated as idle.
+    pub idle_after_secs: u64,
+    /// Capture clipboard text (subject to privacy rules).
+    pub clipboard: bool,
+    /// Ignore clipboard text longer than this (characters).
+    pub clipboard_max_chars: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PrivacyConfig {
+    /// Process names (case-insensitive, without path) that are never captured.
+    pub exclude_apps: Vec<String>,
+    /// Window titles containing any of these (case-insensitive) are never captured.
+    pub exclude_title_contains: Vec<String>,
+    /// Regexes whose matches are replaced with [REDACTED] before anything is stored.
+    pub redact_patterns: Vec<String>,
+    /// Send captured content to an LLM automatically (enrichment). Off by default:
+    /// the model is only called when you click an action.
+    pub auto_enrich: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LlmConfig {
+    /// "bedrock" | "local" | "embedded" | "none"
+    pub provider: String,
+    pub bedrock: BedrockConfig,
+    pub local: LocalConfig,
+    pub embedded: EmbeddedConfig,
+    pub max_tokens: i32,
+    pub temperature: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BedrockConfig {
+    pub region: String,
+    /// Optional named profile from ~/.aws/config (SSO etc.). Empty = default chain.
+    pub aws_profile: String,
+    /// Application inference profile ARN (or a model / system profile ID) for chat.
+    pub chat_model: String,
+    /// Optional AIP ARN / model ID for embeddings (e.g. Titan Text Embeddings V2).
+    pub embed_model: String,
+    /// Some older models (e.g. Titan Text G1) reject system prompts in Converse.
+    /// When true, the system prompt is folded into the first user message.
+    pub fold_system_prompt: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LocalConfig {
+    /// Any OpenAI-compatible server: llama.cpp `llama-server`, Ollama, Foundry Local, LM Studio.
+    pub base_url: String,
+    pub model: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+#[derive(Default)]
+pub struct EmbeddedConfig {
+    /// Path to a GGUF file, e.g. qwen2.5-1.5b-instruct-q4_k_m.gguf
+    pub gguf_path: String,
+    /// Path to the matching tokenizer.json
+    pub tokenizer_path: String,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            port: 7878,
+            capture: CaptureConfig::default(),
+            privacy: PrivacyConfig::default(),
+            llm: LlmConfig::default(),
+            hotkeys: HotkeyConfig::default(),
+        }
+    }
+}
+
+impl Default for CaptureConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            poll_ms: 1500,
+            idle_after_secs: 180,
+            clipboard: true,
+            clipboard_max_chars: 20_000,
+        }
+    }
+}
+
+impl Default for PrivacyConfig {
+    fn default() -> Self {
+        Self {
+            exclude_apps: vec![
+                "keepass.exe".into(),
+                "keepassxc.exe".into(),
+                "1password.exe".into(),
+                "bitwarden.exe".into(),
+                "credentialuibroker.exe".into(),
+                "lockapp.exe".into(),
+            ],
+            exclude_title_contains: vec!["inprivate".into(), "incognito".into(), "password".into()],
+            redact_patterns: vec![
+                // US SSN
+                r"\b\d{3}-\d{2}-\d{4}\b".into(),
+                // Payment card-ish digit runs
+                r"\b(?:\d[ -]?){13,19}\b".into(),
+                // AWS access key IDs
+                r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b".into(),
+                // Bearer tokens / JWTs
+                r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b".into(),
+                // key=value secrets
+                r"(?i)\b(password|passwd|secret|api[_-]?key|token)\s*[:=]\s*\S+".into(),
+            ],
+            auto_enrich: false,
+        }
+    }
+}
+
+impl Default for LlmConfig {
+    fn default() -> Self {
+        Self {
+            provider: "bedrock".into(),
+            bedrock: BedrockConfig::default(),
+            local: LocalConfig::default(),
+            embedded: EmbeddedConfig::default(),
+            max_tokens: 1200,
+            temperature: 0.2,
+        }
+    }
+}
+
+impl Default for BedrockConfig {
+    fn default() -> Self {
+        Self {
+            region: "us-east-1".into(),
+            aws_profile: String::new(),
+            chat_model:
+                "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/REPLACE_ME"
+                    .into(),
+            embed_model: String::new(),
+            fold_system_prompt: false,
+        }
+    }
+}
+
+impl Default for LocalConfig {
+    fn default() -> Self {
+        Self {
+            base_url: "http://127.0.0.1:8080/v1".into(),
+            model: "local".into(),
+        }
+    }
+}
+
+pub struct Paths {
+    pub config_file: PathBuf,
+    pub db_file: PathBuf,
+}
+
+pub fn paths() -> Result<Paths> {
+    let dirs = ProjectDirs::from("", "", "cairn").context("no home directory")?;
+    std::fs::create_dir_all(dirs.config_dir())?;
+    std::fs::create_dir_all(dirs.data_local_dir())?;
+    Ok(Paths {
+        config_file: dirs.config_dir().join("config.toml"),
+        db_file: dirs.data_local_dir().join("cairn.db"),
+    })
+}
+
+impl Config {
+    pub fn load_or_create(path: &Path) -> Result<Self> {
+        if path.exists() {
+            let raw = std::fs::read_to_string(path)?;
+            Ok(toml::from_str(&raw).with_context(|| format!("parsing {}", path.display()))?)
+        } else {
+            let cfg = Config::default();
+            std::fs::write(path, toml::to_string_pretty(&cfg)?)?;
+            tracing::info!("wrote default config to {}", path.display());
+            Ok(cfg)
+        }
+    }
+}

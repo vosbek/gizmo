@@ -1,0 +1,662 @@
+//! Local SQLite store: raw events (timeline), a property graph (nodes/edges),
+//! FTS5 full-text search, and optional embeddings. Single file, no server.
+
+use anyhow::Result;
+use chrono::{DateTime, Local, TimeZone, Utc};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::Serialize;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use crate::extract::Entity;
+
+#[derive(Clone)]
+pub struct Store {
+    conn: Arc<Mutex<Connection>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Event {
+    pub id: i64,
+    pub ts: i64,
+    pub kind: String,
+    pub app: String,
+    pub title: String,
+    pub text: String,
+    pub duration_ms: i64,
+    pub pinned: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Node {
+    pub id: i64,
+    pub kind: String,
+    pub key: String,
+    pub label: String,
+    pub weight: f64,
+    pub last_seen: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Edge {
+    pub src: i64,
+    pub dst: i64,
+    pub rel: String,
+    pub weight: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Graph {
+    pub nodes: Vec<Node>,
+    pub edges: Vec<Edge>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AppTime {
+    pub app: String,
+    pub minutes: f64,
+}
+
+const SCHEMA: &str = r#"
+PRAGMA journal_mode = WAL;
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS events (
+  id          INTEGER PRIMARY KEY,
+  ts          INTEGER NOT NULL,          -- unix millis
+  kind        TEXT NOT NULL,             -- focus | clipboard | note | ai
+  app         TEXT NOT NULL DEFAULT '',
+  title       TEXT NOT NULL DEFAULT '',
+  text        TEXT NOT NULL DEFAULT '',
+  duration_ms INTEGER NOT NULL DEFAULT 0,
+  pinned      INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS events_ts ON events(ts);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(
+  title, text, app, content='events', content_rowid='id', tokenize='porter unicode61'
+);
+CREATE TRIGGER IF NOT EXISTS events_ai AFTER INSERT ON events BEGIN
+  INSERT INTO events_fts(rowid, title, text, app) VALUES (new.id, new.title, new.text, new.app);
+END;
+CREATE TRIGGER IF NOT EXISTS events_ad AFTER DELETE ON events BEGIN
+  INSERT INTO events_fts(events_fts, rowid, title, text, app) VALUES ('delete', old.id, old.title, old.text, old.app);
+END;
+CREATE TRIGGER IF NOT EXISTS events_au AFTER UPDATE ON events BEGIN
+  INSERT INTO events_fts(events_fts, rowid, title, text, app) VALUES ('delete', old.id, old.title, old.text, old.app);
+  INSERT INTO events_fts(rowid, title, text, app) VALUES (new.id, new.title, new.text, new.app);
+END;
+
+CREATE TABLE IF NOT EXISTS nodes (
+  id         INTEGER PRIMARY KEY,
+  kind       TEXT NOT NULL,              -- app | repo | file | ticket | domain | url | pr | topic | person | error
+  key        TEXT NOT NULL,              -- normalized identity within kind
+  label      TEXT NOT NULL,
+  weight     REAL NOT NULL DEFAULT 0,    -- accumulated attention (minutes) + mentions
+  first_seen INTEGER NOT NULL,
+  last_seen  INTEGER NOT NULL,
+  UNIQUE(kind, key)
+);
+
+CREATE TABLE IF NOT EXISTS edges (
+  src       INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+  dst       INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+  rel       TEXT NOT NULL,               -- co_occurs | used_in | followed_by | mentions
+  weight    REAL NOT NULL DEFAULT 0,
+  last_seen INTEGER NOT NULL,
+  PRIMARY KEY (src, dst, rel)
+);
+
+CREATE TABLE IF NOT EXISTS event_nodes (
+  event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+  node_id  INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+  PRIMARY KEY (event_id, node_id)
+);
+
+CREATE TABLE IF NOT EXISTS embeddings (
+  event_id INTEGER PRIMARY KEY REFERENCES events(id) ON DELETE CASCADE,
+  dim      INTEGER NOT NULL,
+  vec      BLOB NOT NULL                 -- little-endian f32
+);
+"#;
+
+pub fn now_ms() -> i64 {
+    Utc::now().timestamp_millis()
+}
+
+pub fn start_of_today_ms() -> i64 {
+    start_of_day_ms(now_ms())
+}
+
+/// Local midnight at or before `ms`.
+pub fn start_of_day_ms(ms: i64) -> i64 {
+    let day = Local
+        .timestamp_millis_opt(ms)
+        .single()
+        .unwrap_or_else(Local::now)
+        .date_naive()
+        .and_hms_opt(0, 0, 0)
+        .unwrap();
+    Local
+        .from_local_datetime(&day)
+        .earliest()
+        .map(|d: DateTime<Local>| d.timestamp_millis())
+        .unwrap_or(0)
+}
+
+impl Store {
+    pub fn open(path: &Path) -> Result<Self> {
+        let conn = Connection::open(path)?;
+        conn.execute_batch(SCHEMA)?;
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+        })
+    }
+
+    #[cfg(test)]
+    pub fn open_in_memory() -> Result<Self> {
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch(SCHEMA)?;
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+        })
+    }
+
+    pub fn insert_event(
+        &self,
+        kind: &str,
+        app: &str,
+        title: &str,
+        text: &str,
+        duration_ms: i64,
+    ) -> Result<i64> {
+        self.insert_event_at(now_ms(), kind, app, title, text, duration_ms)
+    }
+
+    pub fn insert_event_at(
+        &self,
+        ts: i64,
+        kind: &str,
+        app: &str,
+        title: &str,
+        text: &str,
+        duration_ms: i64,
+    ) -> Result<i64> {
+        let c = self.conn.lock().unwrap();
+        c.execute(
+            "INSERT INTO events(ts, kind, app, title, text, duration_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![ts, kind, app, title, text, duration_ms],
+        )?;
+        Ok(c.last_insert_rowid())
+    }
+
+    pub fn is_empty(&self) -> Result<bool> {
+        let c = self.conn.lock().unwrap();
+        Ok(c.query_row("SELECT COUNT(*) FROM events", [], |r| r.get::<_, i64>(0))? == 0)
+    }
+
+    pub fn extend_duration(&self, event_id: i64, extra_ms: i64) -> Result<()> {
+        let c = self.conn.lock().unwrap();
+        c.execute(
+            "UPDATE events SET duration_ms = duration_ms + ?1 WHERE id = ?2",
+            params![extra_ms, event_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_pinned(&self, event_id: i64, pinned: bool) -> Result<()> {
+        let c = self.conn.lock().unwrap();
+        c.execute(
+            "UPDATE events SET pinned = ?1 WHERE id = ?2",
+            params![pinned as i64, event_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_event(&self, event_id: i64) -> Result<()> {
+        let c = self.conn.lock().unwrap();
+        c.execute("DELETE FROM events WHERE id = ?1", params![event_id])?;
+        Ok(())
+    }
+
+    /// Attach entities to an event and wire the graph:
+    /// every pair of entities in one event gets a `co_occurs` edge.
+    pub fn link_event(&self, event_id: i64, entities: &[Entity], weight: f64) -> Result<Vec<i64>> {
+        let mut c = self.conn.lock().unwrap();
+        let tx = c.transaction()?;
+        let mut ids = Vec::with_capacity(entities.len());
+        for e in entities {
+            let id = upsert_node_tx(&tx, e, weight)?;
+            tx.execute(
+                "INSERT OR IGNORE INTO event_nodes(event_id, node_id) VALUES (?1, ?2)",
+                params![event_id, id],
+            )?;
+            ids.push(id);
+        }
+        let now = now_ms();
+        for i in 0..ids.len() {
+            for j in (i + 1)..ids.len() {
+                let (a, b) = if ids[i] < ids[j] {
+                    (ids[i], ids[j])
+                } else {
+                    (ids[j], ids[i])
+                };
+                if a == b {
+                    continue;
+                }
+                bump_edge(&tx, a, b, "co_occurs", weight.max(0.1), now)?;
+            }
+        }
+        tx.commit()?;
+        Ok(ids)
+    }
+
+    /// Directed "you went from A to B" edges between consecutive focus contexts.
+    pub fn link_sequence(&self, from: &[i64], to: &[i64]) -> Result<()> {
+        self.link_nodes(from, to, "followed_by", 0.2)
+    }
+
+    pub fn link_nodes(&self, from: &[i64], to: &[i64], rel: &str, weight: f64) -> Result<()> {
+        let c = self.conn.lock().unwrap();
+        let now = now_ms();
+        for &a in from {
+            for &b in to {
+                if a != b {
+                    bump_edge(&c, a, b, rel, weight, now)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn attach_nodes(&self, event_id: i64, node_ids: &[i64]) -> Result<()> {
+        let c = self.conn.lock().unwrap();
+        for id in node_ids {
+            c.execute(
+                "INSERT OR IGNORE INTO event_nodes(event_id, node_id) VALUES (?1, ?2)",
+                params![event_id, id],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn add_node_weight(&self, node_ids: &[i64], weight: f64) -> Result<()> {
+        let c = self.conn.lock().unwrap();
+        for id in node_ids {
+            c.execute(
+                "UPDATE nodes SET weight = weight + ?1, last_seen = ?2 WHERE id = ?3",
+                params![weight, now_ms(), id],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn recent_events(&self, since_ms: i64, limit: usize) -> Result<Vec<Event>> {
+        let c = self.conn.lock().unwrap();
+        let mut st = c.prepare(
+            "SELECT id, ts, kind, app, title, text, duration_ms, pinned FROM events
+             WHERE ts >= ?1 ORDER BY ts DESC LIMIT ?2",
+        )?;
+        let rows = st.query_map(params![since_ms, limit as i64], row_to_event)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn pinned_events(&self, limit: usize) -> Result<Vec<Event>> {
+        let c = self.conn.lock().unwrap();
+        let mut st = c.prepare(
+            "SELECT id, ts, kind, app, title, text, duration_ms, pinned FROM events
+             WHERE pinned = 1 ORDER BY ts DESC LIMIT ?1",
+        )?;
+        let rows = st.query_map(params![limit as i64], row_to_event)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn get_event(&self, id: i64) -> Result<Option<Event>> {
+        let c = self.conn.lock().unwrap();
+        Ok(c.query_row(
+            "SELECT id, ts, kind, app, title, text, duration_ms, pinned FROM events WHERE id = ?1",
+            params![id],
+            row_to_event,
+        )
+        .optional()?)
+    }
+
+    /// Full-text search over titles, captured text, and app names.
+    pub fn search(&self, query: &str, limit: usize) -> Result<Vec<Event>> {
+        let q = fts_query(query);
+        if q.is_empty() {
+            return Ok(vec![]);
+        }
+        let c = self.conn.lock().unwrap();
+        let mut st = c.prepare(
+            "SELECT e.id, e.ts, e.kind, e.app, e.title, e.text, e.duration_ms, e.pinned
+             FROM events_fts f JOIN events e ON e.id = f.rowid
+             WHERE events_fts MATCH ?1
+             ORDER BY bm25(events_fts) + (e.pinned * -2.0) LIMIT ?2",
+        )?;
+        let rows = st.query_map(params![q, limit as i64], row_to_event)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Minutes of focused time per app since a timestamp.
+    pub fn app_time(&self, since_ms: i64) -> Result<Vec<AppTime>> {
+        self.app_time_between(since_ms, i64::MAX)
+    }
+
+    pub fn app_time_between(&self, since_ms: i64, until_ms: i64) -> Result<Vec<AppTime>> {
+        let c = self.conn.lock().unwrap();
+        let mut st = c.prepare(
+            "SELECT app, SUM(duration_ms) / 60000.0 AS mins FROM events
+             WHERE kind = 'focus' AND ts >= ?1 AND ts < ?2 GROUP BY app ORDER BY mins DESC LIMIT 15",
+        )?;
+        let rows = st.query_map(params![since_ms, until_ms], |r| {
+            Ok(AppTime {
+                app: r.get(0)?,
+                minutes: r.get(1)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Events in [since, until), oldest first.
+    pub fn events_between(&self, since_ms: i64, until_ms: i64, limit: usize) -> Result<Vec<Event>> {
+        let c = self.conn.lock().unwrap();
+        let mut st = c.prepare(
+            "SELECT id, ts, kind, app, title, text, duration_ms, pinned FROM events
+             WHERE ts >= ?1 AND ts < ?2 ORDER BY ts ASC LIMIT ?3",
+        )?;
+        let rows = st.query_map(params![since_ms, until_ms, limit as i64], row_to_event)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Nodes ranked by attention (focus minutes + mentions) within a window.
+    pub fn top_nodes_between(&self, since_ms: i64, until_ms: i64, n: usize) -> Result<Vec<Node>> {
+        let c = self.conn.lock().unwrap();
+        let mut st = c.prepare(
+            "SELECT n.id, n.kind, n.key, n.label,
+                    SUM(e.duration_ms) / 60000.0 + COUNT(*) * 0.5 AS w, MAX(e.ts)
+             FROM event_nodes en
+             JOIN events e ON e.id = en.event_id
+             JOIN nodes n ON n.id = en.node_id
+             WHERE e.ts >= ?1 AND e.ts < ?2 AND n.kind != 'app'
+             GROUP BY n.id ORDER BY w DESC LIMIT ?3",
+        )?;
+        let rows = st.query_map(params![since_ms, until_ms, n as i64], |r| {
+            Ok(Node {
+                id: r.get(0)?,
+                kind: r.get(1)?,
+                key: r.get(2)?,
+                label: r.get(3)?,
+                weight: r.get(4)?,
+                last_seen: r.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Repos attached to a set of events, most frequent first.
+    pub fn repos_for_events(&self, ids: &[i64]) -> Result<Vec<String>> {
+        if ids.is_empty() {
+            return Ok(vec![]);
+        }
+        let c = self.conn.lock().unwrap();
+        let list = ids
+            .iter()
+            .map(|i| i.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql = format!(
+            "SELECT n.label, COUNT(*) AS c FROM event_nodes en JOIN nodes n ON n.id = en.node_id
+             WHERE n.kind = 'repo' AND en.event_id IN ({list}) GROUP BY n.id ORDER BY c DESC"
+        );
+        let mut st = c.prepare(&sql)?;
+        let rows = st.query_map([], |r| r.get::<_, String>(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Timestamp of the latest event strictly before `before_ms`.
+    pub fn last_event_before(&self, before_ms: i64) -> Result<Option<i64>> {
+        let c = self.conn.lock().unwrap();
+        Ok(c.query_row(
+            "SELECT MAX(ts) FROM events WHERE ts < ?1",
+            params![before_ms],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Top-weighted nodes touched since `since_ms`, plus edges among them.
+    pub fn graph(&self, since_ms: i64, max_nodes: usize) -> Result<Graph> {
+        let c = self.conn.lock().unwrap();
+        let mut st = c.prepare(
+            "SELECT id, kind, key, label, weight, last_seen FROM nodes
+             WHERE last_seen >= ?1 ORDER BY weight DESC LIMIT ?2",
+        )?;
+        let nodes: Vec<Node> = st
+            .query_map(params![since_ms, max_nodes as i64], |r| {
+                Ok(Node {
+                    id: r.get(0)?,
+                    kind: r.get(1)?,
+                    key: r.get(2)?,
+                    label: r.get(3)?,
+                    weight: r.get(4)?,
+                    last_seen: r.get(5)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        let ids: std::collections::HashSet<i64> = nodes.iter().map(|n| n.id).collect();
+        let mut st = c.prepare("SELECT src, dst, rel, weight FROM edges WHERE last_seen >= ?1")?;
+        let edges: Vec<Edge> = st
+            .query_map(params![since_ms], |r| {
+                Ok(Edge {
+                    src: r.get(0)?,
+                    dst: r.get(1)?,
+                    rel: r.get(2)?,
+                    weight: r.get(3)?,
+                })
+            })?
+            .filter_map(|e| e.ok())
+            .filter(|e| ids.contains(&e.src) && ids.contains(&e.dst))
+            .collect();
+        Ok(Graph { nodes, edges })
+    }
+
+    /// Neighbors of a node with the strongest connections, and recent events that mention it.
+    pub fn node_context(&self, node_id: i64, limit: usize) -> Result<(Vec<Node>, Vec<Event>)> {
+        let c = self.conn.lock().unwrap();
+        let mut st = c.prepare(
+            "SELECT n.id, n.kind, n.key, n.label, n.weight, n.last_seen, SUM(e.weight) AS w
+             FROM edges e JOIN nodes n ON n.id = CASE WHEN e.src = ?1 THEN e.dst ELSE e.src END
+             WHERE e.src = ?1 OR e.dst = ?1
+             GROUP BY n.id ORDER BY w DESC LIMIT ?2",
+        )?;
+        let neighbors = st
+            .query_map(params![node_id, limit as i64], |r| {
+                Ok(Node {
+                    id: r.get(0)?,
+                    kind: r.get(1)?,
+                    key: r.get(2)?,
+                    label: r.get(3)?,
+                    weight: r.get(4)?,
+                    last_seen: r.get(5)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        let mut st = c.prepare(
+            "SELECT e.id, e.ts, e.kind, e.app, e.title, e.text, e.duration_ms, e.pinned
+             FROM event_nodes en JOIN events e ON e.id = en.event_id
+             WHERE en.node_id = ?1 ORDER BY e.ts DESC LIMIT ?2",
+        )?;
+        let events = st
+            .query_map(params![node_id, limit as i64], row_to_event)?
+            .collect::<Result<_, _>>()?;
+        Ok((neighbors, events))
+    }
+
+    pub fn find_nodes(&self, query: &str, limit: usize) -> Result<Vec<Node>> {
+        let c = self.conn.lock().unwrap();
+        let like = format!("%{}%", query.to_lowercase());
+        let mut st = c.prepare(
+            "SELECT id, kind, key, label, weight, last_seen FROM nodes
+             WHERE lower(label) LIKE ?1 OR key LIKE ?1 ORDER BY weight DESC LIMIT ?2",
+        )?;
+        let rows = st.query_map(params![like, limit as i64], |r| {
+            Ok(Node {
+                id: r.get(0)?,
+                kind: r.get(1)?,
+                key: r.get(2)?,
+                label: r.get(3)?,
+                weight: r.get(4)?,
+                last_seen: r.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn put_embedding(&self, event_id: i64, v: &[f32]) -> Result<()> {
+        let bytes: Vec<u8> = v.iter().flat_map(|f| f.to_le_bytes()).collect();
+        let c = self.conn.lock().unwrap();
+        c.execute(
+            "INSERT OR REPLACE INTO embeddings(event_id, dim, vec) VALUES (?1, ?2, ?3)",
+            params![event_id, v.len() as i64, bytes],
+        )?;
+        Ok(())
+    }
+
+    /// Brute-force cosine search. Fine for a personal store (tens of thousands of rows).
+    pub fn nearest(&self, q: &[f32], k: usize) -> Result<Vec<(f32, i64)>> {
+        let c = self.conn.lock().unwrap();
+        let mut st = c.prepare("SELECT event_id, vec FROM embeddings WHERE dim = ?1")?;
+        let mut scored: Vec<(f32, i64)> = st
+            .query_map(params![q.len() as i64], |r| {
+                let id: i64 = r.get(0)?;
+                let b: Vec<u8> = r.get(1)?;
+                Ok((id, b))
+            })?
+            .filter_map(|r| r.ok())
+            .map(|(id, b)| {
+                let v: Vec<f32> = b
+                    .chunks_exact(4)
+                    .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                    .collect();
+                (cosine(q, &v), id)
+            })
+            .collect();
+        scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        scored.truncate(k);
+        Ok(scored)
+    }
+}
+
+fn upsert_node_tx(c: &Connection, e: &Entity, weight: f64) -> Result<i64> {
+    let now = now_ms();
+    c.execute(
+        "INSERT INTO nodes(kind, key, label, weight, first_seen, last_seen) VALUES (?1, ?2, ?3, ?4, ?5, ?5)
+         ON CONFLICT(kind, key) DO UPDATE SET weight = weight + excluded.weight, last_seen = excluded.last_seen",
+        params![e.kind, e.key, e.label, weight, now],
+    )?;
+    let id: i64 = c.query_row(
+        "SELECT id FROM nodes WHERE kind = ?1 AND key = ?2",
+        params![e.kind, e.key],
+        |r| r.get(0),
+    )?;
+    Ok(id)
+}
+
+fn bump_edge(c: &Connection, a: i64, b: i64, rel: &str, w: f64, now: i64) -> Result<()> {
+    c.execute(
+        "INSERT INTO edges(src, dst, rel, weight, last_seen) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(src, dst, rel) DO UPDATE SET weight = weight + excluded.weight, last_seen = excluded.last_seen",
+        params![a, b, rel, w, now],
+    )?;
+    Ok(())
+}
+
+fn row_to_event(r: &rusqlite::Row<'_>) -> rusqlite::Result<Event> {
+    Ok(Event {
+        id: r.get(0)?,
+        ts: r.get(1)?,
+        kind: r.get(2)?,
+        app: r.get(3)?,
+        title: r.get(4)?,
+        text: r.get(5)?,
+        duration_ms: r.get(6)?,
+        pinned: r.get::<_, i64>(7)? != 0,
+    })
+}
+
+/// Turn free text into a safe FTS5 query: quoted terms OR'd together.
+fn fts_query(q: &str) -> String {
+    q.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
+        .filter(|t| t.len() > 1)
+        .map(|t| format!("\"{}\"", t.replace('"', "")))
+        .collect::<Vec<_>>()
+        .join(" OR ")
+}
+
+fn cosine(a: &[f32], b: &[f32]) -> f32 {
+    let (mut dot, mut na, mut nb) = (0f32, 0f32, 0f32);
+    for (x, y) in a.iter().zip(b) {
+        dot += x * y;
+        na += x * x;
+        nb += y * y;
+    }
+    if na == 0.0 || nb == 0.0 {
+        0.0
+    } else {
+        dot / (na.sqrt() * nb.sqrt())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::extract::Entity;
+
+    #[test]
+    fn graph_roundtrip() {
+        let s = Store::open_in_memory().unwrap();
+        let ev = s
+            .insert_event(
+                "focus",
+                "code.exe",
+                "main.rs - cairn - Visual Studio Code",
+                "",
+                0,
+            )
+            .unwrap();
+        let ents = vec![
+            Entity::new("repo", "cairn"),
+            Entity::new("file", "main.rs"),
+            Entity::new("app", "code.exe"),
+        ];
+        let ids = s.link_event(ev, &ents, 1.0).unwrap();
+        assert_eq!(ids.len(), 3);
+        let g = s.graph(0, 50).unwrap();
+        assert_eq!(g.nodes.len(), 3);
+        assert_eq!(g.edges.len(), 3); // 3 choose 2
+        let hits = s.search("cairn", 10).unwrap();
+        assert_eq!(hits.len(), 1);
+        let (nb, evs) = s.node_context(ids[0], 10).unwrap();
+        assert_eq!(nb.len(), 2);
+        assert_eq!(evs.len(), 1);
+    }
+
+    #[test]
+    fn embeddings_nearest() {
+        let s = Store::open_in_memory().unwrap();
+        let a = s.insert_event("note", "", "a", "alpha", 0).unwrap();
+        let b = s.insert_event("note", "", "b", "beta", 0).unwrap();
+        s.put_embedding(a, &[1.0, 0.0]).unwrap();
+        s.put_embedding(b, &[0.0, 1.0]).unwrap();
+        let n = s.nearest(&[0.9, 0.1], 1).unwrap();
+        assert_eq!(n[0].1, a);
+    }
+
+    #[test]
+    fn fts_query_is_sanitized() {
+        assert_eq!(
+            fts_query("why is \"foo\" broken?"),
+            "\"why\" OR \"is\" OR \"foo\" OR \"broken\""
+        );
+    }
+}

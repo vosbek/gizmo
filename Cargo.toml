@@ -1,0 +1,66 @@
+[package]
+name = "cairn"
+version = "0.1.0"
+edition = "2021"
+description = "Always-on local work companion: captures what you do on Windows, builds a knowledge graph, and helps you think and code."
+license = "MIT"
+
+[features]
+default = ["tray"]
+# System tray + global hotkeys (Windows message loop). Off for headless dev on Mac/Linux.
+tray = ["dep:tray-icon", "dep:global-hotkey"]
+# Host a small GGUF model in-process with candle (pure Rust). CPU by default.
+embedded = ["dep:candle-core", "dep:candle-transformers", "dep:tokenizers"]
+
+[dependencies]
+anyhow = "1"
+async-trait = "0.1"
+axum = "0.8"
+chrono = { version = "0.4", features = ["serde"] }
+directories = "6"
+regex = "1"
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "signal", "io-std", "io-util"] }
+toml = "0.9"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
+once_cell = "1"
+webbrowser = "1"
+
+# Capture (cross-platform crates; Windows is the target)
+active-win-pos-rs = "0.9"
+arboard = "3"
+
+# LLM providers
+aws-config = { version = "1", features = ["behavior-version-latest"] }
+aws-sdk-bedrockruntime = "1"
+aws-smithy-types = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+
+# Optional: tray + hotkeys
+tray-icon = { version = "0.21", optional = true }
+global-hotkey = { version = "0.7", optional = true }
+
+# Optional: embedded model
+candle-core = { version = "0.9", optional = true }
+candle-transformers = { version = "0.9", optional = true }
+tokenizers = { version = "0.22", optional = true, default-features = false, features = ["fancy-regex"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_System_SystemInformation",
+  "Win32_System_Console",
+] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+strip = true
