@@ -6,7 +6,7 @@ use axum::{
     http::{header, StatusCode},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post},
     Json, Router,
 };
 use serde::Deserialize;
@@ -23,6 +23,9 @@ pub struct AppState {
     pub assistant: Arc<Assistant>,
     pub paused: Arc<AtomicBool>,
     pub port: u16,
+    /// Wakes the indexer when a new repo is registered.
+    pub index_kick: Arc<AtomicBool>,
+    pub prompt_budget: usize,
 }
 
 pub fn router(state: AppState) -> Router {
@@ -40,6 +43,13 @@ pub fn router(state: AppState) -> Router {
         .route("/api/digest", post(digest))
         .route("/api/focus", get(focus))
         .route("/api/commit", post(commit))
+        .route("/api/context", post(context))
+        .route("/api/context/recent", get(recent_packs))
+        .route("/api/agent/event", post(agent_event))
+        .route("/api/agent/stats", get(agent_stats))
+        .route("/api/code/repos", get(code_repos).post(add_repo))
+        .route("/api/code/repos/{id}", delete(remove_repo))
+        .route("/api/code/reindex", post(reindex))
         .route("/api/resume", get(resume))
         .route("/api/brief", post(brief))
         .route("/api/enrich/{id}", post(enrich))
@@ -175,6 +185,201 @@ async fn act(State(s): State<AppState>, Json(r): Json<ActReq>) -> ApiResult {
 
 async fn digest(State(s): State<AppState>) -> ApiResult {
     Ok(Json(json!(s.assistant.digest().await.map_err(err)?)))
+}
+
+// ---------------------------------------------------------------- context engine
+
+#[derive(Deserialize)]
+struct ContextReq {
+    task: String,
+    #[serde(default)]
+    cwd: Option<String>,
+    #[serde(default)]
+    budget_tokens: Option<usize>,
+}
+
+async fn context(State(s): State<AppState>, Json(r): Json<ContextReq>) -> ApiResult {
+    if let Some(cwd) = &r.cwd {
+        register_and_kick(&s, cwd);
+    }
+    let store = s.store.clone();
+    let pack = tokio::task::spawn_blocking(move || {
+        crate::code::pack::build(
+            &store,
+            &crate::code::pack::Request {
+                task: &r.task,
+                cwd: r.cwd.as_deref(),
+                budget_tokens: r.budget_tokens.unwrap_or(4000),
+                session: "",
+                agent: "ui",
+            },
+        )
+    })
+    .await
+    .map_err(|e| err(e.into()))?
+    .map_err(err)?;
+    Ok(Json(json!(pack)))
+}
+
+fn register_and_kick(s: &AppState, cwd: &str) {
+    let before = crate::code::index::repo_for_path(&s.store, std::path::Path::new(cwd))
+        .ok()
+        .flatten();
+    if before.is_none() {
+        if let Ok(Some(_)) = crate::code::index::register(&s.store, std::path::Path::new(cwd)) {
+            s.index_kick.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Every hook from Claude Code, Copilot and Codex lands here.
+async fn agent_event(
+    State(s): State<AppState>,
+    Json(ev): Json<crate::agent::HookEvent>,
+) -> ApiResult {
+    use crate::agent::{is_post_tool, is_prompt, is_start};
+    if !ev.cwd.is_empty() {
+        register_and_kick(&s, &ev.cwd);
+    }
+    crate::agent::record_session(&s.store, &ev).map_err(err)?;
+    let agent_name = match ev.agent.as_str() {
+        "claude" => "Claude Code",
+        "copilot" => "Copilot",
+        "codex" => "Codex",
+        other => other,
+    }
+    .to_string();
+
+    if is_post_tool(&ev.event) {
+        let rels = crate::agent::record_edits(&s.store, &ev).map_err(err)?;
+        if !rels.is_empty() {
+            let title = format!("{agent_name} edited {}", rels.join(", "));
+            let id = s
+                .store
+                .insert_event("agent", &agent_name, &title, "", 0)
+                .map_err(err)?;
+            let ents: Vec<_> = rels
+                .iter()
+                .map(|r| crate::extract::Entity::new("file", r.rsplit('/').next().unwrap_or(r)))
+                .collect();
+            s.store.link_event(id, &ents, 0.5).map_err(err)?;
+        }
+        return Ok(Json(json!({ "context": "" })));
+    }
+
+    let (task, budget) = if is_prompt(&ev.event) {
+        let p = ev.prompt.trim();
+        if p.len() < 12 || p.starts_with('/') {
+            return Ok(Json(json!({ "context": "" })));
+        }
+        let redacted = s.assistant.redactor.apply(p);
+        let title: String = format!(
+            "Asked {agent_name}: {}",
+            redacted.chars().take(90).collect::<String>()
+        );
+        let id = s
+            .store
+            .insert_event("agent", &agent_name, &title, &redacted, 0)
+            .map_err(err)?;
+        s.store
+            .link_event(id, &crate::extract::from_text(&redacted), 0.5)
+            .map_err(err)?;
+        (redacted, s.prompt_budget)
+    } else if is_start(&ev.event) {
+        (
+            "What this engineer has been working on recently in this repo".to_string(),
+            700,
+        )
+    } else {
+        return Ok(Json(json!({ "context": "" })));
+    };
+
+    let store = s.store.clone();
+    let pack = tokio::task::spawn_blocking(move || {
+        crate::code::pack::build(
+            &store,
+            &crate::code::pack::Request {
+                task: &task,
+                cwd: (!ev.cwd.is_empty()).then_some(ev.cwd.as_str()),
+                budget_tokens: budget,
+                session: &ev.session,
+                agent: &ev.agent,
+            },
+        )
+    })
+    .await
+    .map_err(|e| err(e.into()))?
+    .map_err(err)?;
+    let context = if pack.items.is_empty() {
+        String::new()
+    } else {
+        pack.markdown
+    };
+    Ok(Json(json!({ "context": context, "pack_id": pack.id })))
+}
+
+async fn agent_stats(State(s): State<AppState>, Query(w): Query<Window>) -> ApiResult {
+    let since = store::now_ms() - w.hours.unwrap_or(24 * 7) * 3_600_000;
+    Ok(Json(json!(
+        crate::agent::stats(&s.store, since).map_err(err)?
+    )))
+}
+
+async fn recent_packs(State(s): State<AppState>) -> ApiResult {
+    let rows = s
+        .store
+        .with_conn(|c| {
+            let mut st = c.prepare(
+                "SELECT p.id, p.ts, p.agent, p.task, p.tokens, p.files, COALESCE(r.name, '') FROM context_packs p
+                 LEFT JOIN repos r ON r.id = p.repo_id ORDER BY p.ts DESC LIMIT 20",
+            )?;
+            let rows = st.query_map([], |r| {
+                let files: String = r.get(5)?;
+                Ok(json!({
+                    "id": r.get::<_, i64>(0)?, "ts": r.get::<_, i64>(1)?, "agent": r.get::<_, String>(2)?,
+                    "task": r.get::<_, String>(3)?, "tokens": r.get::<_, i64>(4)?,
+                    "files": serde_json::from_str::<serde_json::Value>(&files).unwrap_or(json!([])),
+                    "repo": r.get::<_, String>(6)?
+                }))
+            })?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+        .map_err(err)?;
+    Ok(Json(json!(rows)))
+}
+
+async fn code_repos(State(s): State<AppState>) -> ApiResult {
+    Ok(Json(json!(
+        crate::code::index::repos(&s.store).map_err(err)?
+    )))
+}
+
+#[derive(Deserialize)]
+struct AddRepo {
+    path: String,
+}
+
+async fn add_repo(State(s): State<AppState>, Json(r): Json<AddRepo>) -> ApiResult {
+    let id =
+        crate::code::index::register(&s.store, std::path::Path::new(r.path.trim())).map_err(err)?;
+    if id.is_none() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "That path isn't inside a git repository.".into(),
+        ));
+    }
+    s.index_kick.store(true, Ordering::Relaxed);
+    Ok(Json(json!({ "id": id })))
+}
+
+async fn remove_repo(State(s): State<AppState>, Path(id): Path<i64>) -> ApiResult {
+    crate::code::index::remove_repo(&s.store, id).map_err(err)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn reindex(State(s): State<AppState>) -> ApiResult {
+    s.index_kick.store(true, Ordering::Relaxed);
+    Ok(Json(json!({ "ok": true })))
 }
 
 async fn commit(State(s): State<AppState>, Json(c): Json<crate::assist::CommitIn>) -> ApiResult {

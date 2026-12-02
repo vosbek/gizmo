@@ -5,6 +5,7 @@ import { GetTimeline } from "#queries/Cairn"
 import { AnswerView, ErrorNote } from "#components/Views"
 import { Command, Component, UiSchema } from "@effect/ui"
 import { Button } from "@effect/ui-kit"
+import { ArtSlot } from "../art/Art.ts"
 import { Html } from "@effect/ui/html"
 import { Effect, Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
@@ -159,11 +160,14 @@ export const WorkbenchPage = WorkbenchPageDef.make({
       : undefined
     const actionLabel = ACTIONS.find((a) => a.name === model.lastAction)?.label ?? "Result"
     return h.section.class("page").children(
-      h.header.class("page-head").children(
-        h.h1("Workbench"),
-        h.p.class("lede").children(
-          "Paste code, a stack trace, a diff or meeting notes. Save it into your graph, or hand it to Cairn with what you've had open for the last half hour as context."
-        )
+      h.header.class("page-head hero").children(
+        h.div.class("hero-text").children(
+          h.h1("Workbench"),
+          h.p.class("lede").children(
+            "Paste code, a stack trace, a diff or meeting notes. Save it into your graph, or hand it to Cairn with what you've had open for the last half hour as context."
+          )
+        ),
+        ArtSlot(h, "workbench", { width: 340, height: 190, className: "hero-art" })
       ),
       clipEvent !== undefined &&
         h.div.class("clip-offer").children(

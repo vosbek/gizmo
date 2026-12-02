@@ -10,6 +10,7 @@ import { Html, HtmlSubscription } from "@effect/ui/html"
 import { Effect, Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { AskPage } from "./pages/AskPage.ts"
+import { ContextPage } from "./pages/ContextPage.ts"
 import { GraphPage } from "./pages/GraphPage.ts"
 import { SearchPage } from "./pages/SearchPage.ts"
 import { TodayPage } from "./pages/TodayPage.ts"
@@ -19,8 +20,9 @@ const TABS = [
   { value: "today", label: "Today", key: "1" },
   { value: "work", label: "Workbench", key: "2" },
   { value: "ask", label: "Ask", key: "3" },
-  { value: "graph", label: "Graph", key: "4" },
-  { value: "search", label: "Search", key: "5" }
+  { value: "context", label: "Context", key: "4" },
+  { value: "graph", label: "Graph", key: "5" },
+  { value: "search", label: "Search", key: "6" }
 ] as const
 
 const Seed = Schema.Struct({ n: Schema.Number, text: Schema.String })
@@ -91,7 +93,7 @@ export const App = Html.component({
     RequestedSearchPage: ($, { q }) => $.evolve({ tab: "search", search: bump($.model.search, { text: q }) })
   },
   subscriptions: () => [
-    // Alt+1…5 jumps between pages from anywhere, including inside a text box.
+    // Alt+1…6 jumps between pages from anywhere, including inside a text box.
     HtmlSubscription.onDocument("keydown", ({ alt, key }) => {
       const tab = TABS.find((t) => t.key === key)
       return alt && tab !== undefined ? AppMessage.PressedShortcut({ tab: tab.value }) : undefined
@@ -176,6 +178,9 @@ export const App = Html.component({
                       onEmit: { RequestedOpenEvent: ({ id }) => AppMessage.RequestedSearchPage({ q: `#${id}` }) }
                     })
                 )
+              ),
+              tabs.panel({ element: h.div, value: "context" })?.children(
+                h.keepAlive((s) => ContextPage(s, { key: "context" }))
               ),
               tabs.panel({ element: h.div, value: "graph" })?.children(
                 h.keepAlive(

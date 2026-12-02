@@ -9,6 +9,12 @@ Rust backend (`src/`) + Effect UI frontend (`web/`) embedded into one Windows ex
 - Never call a model on capture paths. Models are called only from explicit user actions.
 - Everything stored passes through `Redactor` first.
 
+## Context engine (src/code, src/agent.rs)
+- `parse.rs` queries are per language; every language has a test in `parse::tests`. Add a test before adding a language.
+- Pack ranking lives in `pack.rs::build`; `pack::tests` builds a real temp git repo. Keep every pack item's `reasons` non-empty.
+- Hooks must never block an agent: `agent-hook` exits 0 and prints nothing on any failure.
+- Claude Code and Codex read `hookSpecificOutput.additionalContext`; Copilot reads top-level `additionalContext`.
+
 ## UI (web/)
 - Effect UI is experimental. Read `web/node_modules/@effect/ui/AGENTS.md` (installed with the
   package) before changing components. Follow its naming rules: messages are past-tense facts
@@ -18,3 +24,4 @@ Rust backend (`src/`) + Effect UI frontend (`web/`) embedded into one Windows ex
 - `pnpm build` writes `ui/dist/index.html`, which `src/server.rs` embeds with `include_str!`.
   Commit the rebuilt bundle with any UI change.
 - Colors: white, blue (#1c57a5), grays, black. Light background always. No stat-card rows.
+- Art: add a slot to `src/art/prompts.json`, use it with `ArtSlot(h, "<slot>")`, generate it with `pnpm art <slot>` (Codex CLI $imagegen). The Canvas fallback must keep working without the image.

@@ -44,10 +44,27 @@ pub async fn send_head(port: u16) -> Result<()> {
         .map(str::to_string)
         .collect();
 
+    let diff = git(&[
+        "diff-tree",
+        "--root",
+        "-p",
+        "-U0",
+        "--no-commit-id",
+        "--no-color",
+        "HEAD",
+    ])
+    .unwrap_or_default();
+    let hunks = crate::code::join::parse_unified_zero(&diff);
+    let hunks: Vec<_> = hunks
+        .iter()
+        .map(|h| json!({"path": h.path, "start": h.start, "count": h.count}))
+        .collect();
+
     crate::mcp::Client::new(port)
         .post(
             "/api/commit",
-            json!({"repo": repo, "branch": branch, "sha": sha, "subject": subject, "body": body, "files": files}),
+            json!({"repo": repo, "branch": branch, "sha": sha, "subject": subject, "body": body,
+                   "files": files, "root": top, "hunks": hunks}),
         )
         .await?;
     Ok(())

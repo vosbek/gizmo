@@ -14,6 +14,31 @@ pub struct Config {
     pub privacy: PrivacyConfig,
     pub llm: LlmConfig,
     pub hotkeys: HotkeyConfig,
+    pub code: CodeConfig,
+}
+
+/// Local code index. Repos are also discovered from agent hooks and git commits.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CodeConfig {
+    pub enabled: bool,
+    /// Extra repos to index (any path inside a git repo).
+    pub roots: Vec<String>,
+    /// Seconds between incremental re-index passes.
+    pub reindex_secs: u64,
+    /// Token budget for context injected on each agent prompt.
+    pub prompt_budget_tokens: usize,
+}
+
+impl Default for CodeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            roots: vec![],
+            reindex_secs: 60,
+            prompt_budget_tokens: 1800,
+        }
+    }
 }
 
 /// Global hotkeys, e.g. "ctrl+alt+Space", "shift+alt+KeyK". Empty disables one.
@@ -115,6 +140,7 @@ impl Default for Config {
             privacy: PrivacyConfig::default(),
             llm: LlmConfig::default(),
             hotkeys: HotkeyConfig::default(),
+            code: CodeConfig::default(),
         }
     }
 }

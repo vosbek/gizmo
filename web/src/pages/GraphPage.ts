@@ -4,6 +4,7 @@ import { clock, minutes } from "#domain/format"
 import { SimEdge, SimNode, fit, hit, radius, seed, step, toWorld } from "#domain/layout"
 import { GetGraph, GetNodeContext } from "#queries/Cairn"
 import { ErrorNote } from "#components/Views"
+import { ArtSlot } from "../art/Art.ts"
 import { Component, UiSchema } from "@effect/ui"
 import { Canvas, Html, HtmlSubscription } from "@effect/ui/html"
 import { Schema } from "effect"
@@ -281,10 +282,13 @@ export const GraphPage = Html.component({
         ),
         h.aside.class("graph-side").children(
           selected === undefined
-            ? h.p.class("muted").children(
-              model.nodes.length === 0
-                ? "Nothing in this range yet. Work for a bit and come back."
-                : "Click a node to see what it connects to. Drag to rearrange."
+            ? h.div.children(
+              model.nodes.length === 0 && ArtSlot(h, "graph-empty", { width: 260, height: 220 }),
+              h.p.class("muted").children(
+                model.nodes.length === 0
+                  ? "Nothing in this range yet. Work for a bit and come back."
+                  : "Click a node to see what it connects to. Drag to rearrange."
+              )
             )
             : h.div.children(
               h.h2.class("node-title").children(selected.label),

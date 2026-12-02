@@ -54,6 +54,18 @@ impl Client {
 fn tools() -> Value {
     json!([
         {
+            "name": "cairn_context",
+            "description": "A ranked context pack for a coding task: the most relevant methods (with code), related errors, \
+                            notes, commits and files, each with the reason it was picked. Ranking combines what the task names, \
+                            stack traces the user hit, their recent attention, git co-change and call relationships. \
+                            Call this first when starting a task in a repo.",
+            "inputSchema": {"type": "object", "required": ["task"], "properties": {
+                "task": {"type": "string", "description": "The task in the user's words, e.g. 'fix CLM-490 double posts'"},
+                "cwd": {"type": "string", "description": "Working directory, to pick the repo"},
+                "budget_tokens": {"type": "number", "description": "Approximate size limit. Default 4000."}
+            }}
+        },
+        {
             "name": "cairn_recent_context",
             "description": "What the user has been working on recently on this workstation: repos, files, tickets, errors, \
                             long focus spans, notes and clipboard snippets. Call this at the start of a task to pick up context \
@@ -92,6 +104,22 @@ fn tools() -> Value {
 
 async fn call(client: &Client, name: &str, args: &Value) -> Result<String> {
     match name {
+        "cairn_context" => {
+            let mut body = json!({"task": args["task"].as_str().unwrap_or_default()});
+            let cwd = args["cwd"].as_str().map(str::to_string).or_else(|| {
+                std::env::current_dir()
+                    .ok()
+                    .map(|p| p.to_string_lossy().to_string())
+            });
+            if let Some(cwd) = cwd {
+                body["cwd"] = json!(cwd);
+            }
+            if let Some(b) = args["budget_tokens"].as_f64() {
+                body["budget_tokens"] = json!(b as usize);
+            }
+            let pack = client.post("/api/context", body).await?;
+            Ok(pack["markdown"].as_str().unwrap_or_default().to_string())
+        }
         "cairn_recent_context" => {
             let hours = args["hours"]
                 .as_f64()

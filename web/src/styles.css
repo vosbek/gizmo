@@ -192,3 +192,16 @@ input[type="text"]:focus, input[type="search"]:focus, textarea:focus { outline: 
   .graph { grid-template-columns: 1fr; }
   .graph-side { border-left: 0; padding-left: 0; }
 }
+
+/* ---------- art + context ---------- */
+.hero { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 28px; align-items: center; }
+.hero-text { min-width: 0; }
+.art { display: block; max-width: 100%; height: auto; border-radius: var(--r); }
+.hero-art { width: min(460px, 38vw); }
+.empty-art { margin: 18px 0 4px; width: min(360px, 80vw); }
+img.art { object-fit: cover; }
+.evidence { font: 400 16px/1.55 var(--display); max-width: 70ch; margin: 4px 0 12px; }
+.events.compact td { padding: 6px 8px; }
+.pack-summary { display: flex; gap: 14px; align-items: center; margin-bottom: 10px; font-size: 12.5px; }
+.setup { font: 12.5px/1.7 var(--mono); background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 12px 14px; overflow: auto; white-space: pre; }
+@media (max-width: 900px) { .hero { grid-template-columns: 1fr; } .hero-art { width: 100%; } }

@@ -186,7 +186,8 @@ impl Capturer {
         let id = self
             .store
             .insert_event("clipboard", &app, &title, &text, 0)?;
-        let ents = extract::from_text(&text);
+        let mut ents = extract::from_text(&text);
+        ents.extend(crate::assist::code_symbols(&self.store, &text));
         let ids = self.store.link_event(id, &ents, 0.5)?;
         // Tie the snippet to whatever you were working in when you copied it.
         if let Some(f) = focus {

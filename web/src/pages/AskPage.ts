@@ -3,6 +3,7 @@ import { Answer, ApiError, postJson } from "#domain/Api"
 import { AnswerView, ErrorNote } from "#components/Views"
 import { Command, Component, UiSchema } from "@effect/ui"
 import { Button } from "@effect/ui-kit"
+import { ArtSlot } from "../art/Art.ts"
 import { Html } from "@effect/ui/html"
 import { Effect, Schema } from "effect"
 
@@ -97,6 +98,7 @@ export const AskPage = Html.component({
           asking ? "Thinking…" : "Ask"
         )
       ),
+      model.answer === null && !asking && ArtSlot(h, "ask-empty", { width: 360, height: 220, className: "empty-art" }),
       model.answer === null && !asking &&
         h.div.class("chips").children(
           SUGGESTIONS.map((q) =>

@@ -103,6 +103,11 @@ pub struct CommitIn {
     pub body: String,
     #[serde(default)]
     pub files: Vec<String>,
+    /// Repo root on disk (lets Cairn register and index the repo).
+    #[serde(default)]
+    pub root: Option<String>,
+    #[serde(default)]
+    pub hunks: Vec<crate::code::join::Hunk>,
 }
 
 #[derive(Serialize)]
@@ -121,7 +126,8 @@ impl Assistant {
         if pinned {
             self.store.set_pinned(id, true)?;
         }
-        let ents = extract::from_text(&text);
+        let mut ents = extract::from_text(&text);
+        ents.extend(code_symbols(&self.store, &text));
         self.store.link_event(id, &ents, 1.0)?;
         if let Ok(Some(v)) = self.llm.embed(&text).await {
             self.store.put_embedding(id, &v)?;
@@ -155,6 +161,18 @@ impl Assistant {
             "{} {} {}",
             c.branch, c.subject, c.body
         )));
+        // With the repo root and diff hunks, the commit lands on the exact methods it changed.
+        if let Some(root) = c.root.as_deref() {
+            if let Ok(Some(repo_id)) =
+                crate::code::index::register(&self.store, std::path::Path::new(root))
+            {
+                if let Ok(syms) =
+                    crate::code::join::symbols_in_hunks(&self.store, repo_id, &c.hunks)
+                {
+                    ents.extend(syms.iter().map(crate::code::join::symbol_entity));
+                }
+            }
+        }
         self.store.link_event(id, &ents, 1.0)?;
         Ok(id)
     }
@@ -486,6 +504,13 @@ impl Assistant {
     }
 }
 
+/// Symbols that stack frames in `text` resolve to, as graph entities.
+pub fn code_symbols(store: &Store, text: &str) -> Vec<Entity> {
+    crate::code::join::symbols_in_text(store, text)
+        .map(|v| v.iter().map(crate::code::join::symbol_entity).collect())
+        .unwrap_or_default()
+}
+
 fn render_event(e: &Event, max: usize) -> String {
     format!(
         "[#{}] {} {} | {} | {}{}",
@@ -600,6 +625,8 @@ mod tests {
             subject: "fix: retry".into(),
             body: String::new(),
             files: vec!["src/RetryPolicy.java".into()],
+            root: None,
+            hunks: vec![],
         })
         .unwrap();
         let nodes = a.store.find_nodes("", 50).unwrap();

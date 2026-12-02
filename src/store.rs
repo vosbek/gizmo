@@ -120,6 +120,14 @@ CREATE TABLE IF NOT EXISTS embeddings (
 );
 "#;
 
+fn init_schema(conn: &Connection) -> Result<()> {
+    conn.execute_batch(SCHEMA)?;
+    conn.execute_batch(crate::code::index::SCHEMA)?;
+    conn.execute_batch(crate::code::pack::SCHEMA)?;
+    conn.execute_batch(crate::agent::SCHEMA)?;
+    Ok(())
+}
+
 pub fn now_ms() -> i64 {
     Utc::now().timestamp_millis()
 }
@@ -147,7 +155,7 @@ pub fn start_of_day_ms(ms: i64) -> i64 {
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         let conn = Connection::open(path)?;
-        conn.execute_batch(SCHEMA)?;
+        init_schema(&conn)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
@@ -156,10 +164,16 @@ impl Store {
     #[cfg(test)]
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
-        conn.execute_batch(SCHEMA)?;
+        init_schema(&conn)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
+    }
+
+    /// Direct access for modules that own their own tables (code index, agent tracking).
+    pub fn with_conn<R>(&self, f: impl FnOnce(&mut Connection) -> Result<R>) -> Result<R> {
+        let mut c = self.conn.lock().unwrap();
+        f(&mut c)
     }
 
     pub fn insert_event(

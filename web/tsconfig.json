@@ -16,6 +16,7 @@
     "noFallthroughCasesInSwitch": true,
     "skipLibCheck": true,
     "preserveSymlinks": true,
+    "resolveJsonModule": true,
     "types": []
   },
   "include": ["src/**/*.ts"]

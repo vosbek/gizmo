@@ -1,0 +1,40 @@
+{
+  "style": "Quiet editorial illustration in ink line and soft gray wash on warm white paper, with one restrained accent color, a deep corporate blue (#1C57A5). Hand-drawn feel, generous white space, calm and precise like an engineering field notebook. Background must be plain white or very light paper so it sits on a white web page. No text, no letters, no numbers, no logos, no UI, no people's faces, no glossy 3D, no neon, no purple gradients.",
+  "slots": {
+    "today-morning": {
+      "size": "1536x1024",
+      "alt": "Ink drawing of a stone cairn on a ridge at first light",
+      "prompt": "A small stacked-stone cairn on a ridge trail at dawn, low sun hinted with a pale blue wash, topographic contour lines faintly drawn across the hillside, mountains suggested in a few strokes. Composition leaves the left 55% mostly empty white for text; subject on the right third."
+    },
+    "today-afternoon": {
+      "size": "1536x1024",
+      "alt": "Ink drawing of a cairn beside a winding trail at midday",
+      "prompt": "A stacked-stone cairn beside a switchback trail climbing a slope at midday, a few hikers' footprints, contour lines and a thin blue stream. Left 55% mostly empty white; subject on the right third."
+    },
+    "today-evening": {
+      "size": "1536x1024",
+      "alt": "Ink drawing of a cairn at dusk with a lantern",
+      "prompt": "A stacked-stone cairn at dusk on a high plateau, a small lantern glowing at its base rendered with a touch of blue-gray wash, first stars as tiny ink dots. Left 55% mostly empty white; subject on the right third."
+    },
+    "context-engine": {
+      "size": "1536x1024",
+      "alt": "Ink drawing of a surveyor's map table with routes traced in blue",
+      "prompt": "A surveyor's map table seen from above: a topographic map with one route traced in blue ink connecting several small cairn symbols, a compass, a pencil and a few index cards. Feels like assembling the right context for a journey. Left 50% mostly empty white."
+    },
+    "graph-empty": {
+      "size": "1024x1024",
+      "alt": "Ink drawing of a single stone waiting to be stacked",
+      "prompt": "A single smooth stone resting on bare ground with faint contour lines radiating around it, plenty of empty white space, a sense of a cairn not yet built."
+    },
+    "ask-empty": {
+      "size": "1024x1024",
+      "alt": "Ink drawing of a trail marker pointing into fog",
+      "prompt": "A weathered wooden trail marker post beside a small cairn, the path ahead fading into a soft gray-blue wash of fog. Calm, inviting, lots of white space."
+    },
+    "workbench": {
+      "size": "1536x1024",
+      "alt": "Ink drawing of a field workbench with tools and stones",
+      "prompt": "An outdoor field workbench with a few tools laid out neatly (a small hammer, a chisel, a measuring tape, a notebook), and three stones being sorted by size, one tinted blue. Left 55% mostly empty white."
+    }
+  }
+}

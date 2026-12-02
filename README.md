@@ -3,7 +3,12 @@
 An always-on Rust companion for your Windows workstation. It quietly records what you work on
 (the window in front, what you copy, what you commit, notes you paste in), builds a local
 knowledge graph from it, and gives you one place to pick up where you left off, ask about your
-own history, and run code actions on whatever you paste. Claude Code can query it too.
+own history, and run code actions on whatever you paste.
+
+It is also a **personal context engine** for coding agents. Cairn indexes the repos you work in,
+joins that code to what you've been doing (errors you hit, commits, decisions, attention), and
+hands Claude Code, GitHub Copilot and Codex CLI a ranked, budgeted context pack on every prompt,
+then measures whether the files the agent edited were in it.
 
 One `cairn.exe`. One SQLite file. A tray icon. The UI is built with [Effect UI](https://ui.effect.website).
 Nothing leaves the machine unless you click an AI action.
@@ -21,8 +26,12 @@ Nothing leaves the machine unless you click an AI action.
 3. **Point it at a model.** Run `cairn.exe --paths`, open the `config.toml` it prints, and set
    `[llm]` (see [Models](#models)). With no model, capture, the timeline, graph and search still work.
 4. **Run it for real:** `cairn.exe --open`, then `cairn.exe --install-autostart` so it starts at login.
-5. **Give Claude Code your context:** `claude mcp add cairn -- "C:\path\to\cairn.exe" mcp`
+5. **Connect your coding agents:** `cairn.exe hook install-agents` writes hooks for Claude Code,
+   Codex CLI and Copilot (your user settings; add `--project` for repo-level files you can commit).
+   Optionally also `claude mcp add cairn -- "C:\path\to\cairn.exe" mcp` for the on-demand tools.
 6. **Capture commits:** in each repo you care about, `cairn.exe hook install`.
+7. **Generate the art** (optional): `cd web && pnpm install && pnpm art && pnpm build`, then rebuild the exe.
+   See [Art](#art).
 
 `Ctrl+Alt+Space` opens Cairn from anywhere. `Ctrl+Alt+K` stashes the clipboard as a pinned note.
 Both are configurable under `[hotkeys]` and chosen to avoid VS Code, IntelliJ and Office bindings.
@@ -34,6 +43,7 @@ Both are configurable under `[hotkeys]` and chosen to avoid VS Code, IntelliJ an
 | **Today** | Greets you with *where you left off*: your last working day's top threads, its final moves, and a **Brief me** button that writes "where you were, open loops, first three things to do". Below that: today's focus line (active time, app switches per hour, time in Teams/Outlook, longest deep-work run and where), a ribbon of the day colored by building / meetings / everything else, minutes per app, **Write my standup**, and the timeline. |
 | **Workbench** | Paste anything. Save it as a note, or run Explain / Review / Write tests / Diagnose / Refactor / Summarize / Commit message / Jira story. It recognizes stack traces, diffs and code and suggests the action (`Ctrl+Enter` runs it). Actions get what you had open in the last 30 minutes as context. It offers your latest clipboard capture with one click. Saved notes can be enriched with AI-extracted topics, people, systems and decisions. |
 | **Ask** | Questions over your own history, answered from what was captured, with citations you can open. |
+| **Context** | The context engine: indexed repos, a "Build a pack" box that shows exactly what an agent would receive for a task, recent packs, and **Is it helping?**: packs served, and what share of the files agents edited were in a pack first, per agent. |
 | **Graph** | A live force layout of repos, files, tickets, PRs, errors, Teams/Outlook threads, pages and topics. Size is minutes of attention. Click a node for neighbors and recent mentions, then **Ask Cairn about this**. Drag to rearrange. |
 | **Search** | Full text over every capture, plus matching graph nodes. `#123` opens one capture. |
 
@@ -57,12 +67,64 @@ Edges are `co_occurs` (seen together), `followed_by` (you moved from A to B), an
 tied to where you copied it). A repo from git (`acme/claims-api`) and from a VS Code title
 (`claims-api`) are the same node.
 
+## Context engine
+
+```
+ activity (windows, clips, notes, commits)      code index (tree-sitter, per repo)
+                 │                                         │
+                 └──────── join ───────────────────────────┘
+   stack frames → exact methods · commit hunks → changed methods · files ↔ attention
+                                   │
+                              rank for a task
+   named in task · in a stack trace · matching history · recent focus · git co-change · calls
+                                   │
+                     context pack (budgeted, every item with "why")
+                                   │
+         hooks on every prompt ── Claude Code · Copilot · Codex CLI ── MCP on demand
+                                   │
+               agent edits recorded → "was it in the pack?" → hit rate
+```
+
+**Code index.** Java, C#, TypeScript/TSX, JavaScript, Python, Go and Rust are parsed with
+tree-sitter into classes, methods and functions (with signatures and line ranges) and call sites.
+Repos are discovered automatically: when an agent hook fires in a folder, or a commit hook runs,
+Cairn registers that repo and indexes it in the background (incremental by mtime, respects
+`.gitignore`). `cairn index <path>` or the Context page adds one by hand. Git history is mined for
+files that change together.
+
+**The join.** A stack trace in a clip or note (`at ClaimService.load(ClaimService.java:88)`,
+Python, C#, JS/TS, Go and Rust frame shapes) resolves to the exact method. A commit's diff hunks
+resolve to the methods it changed. So a ticket links to commits, and through them to real code.
+
+**Ranking.** For a task, candidates are scored by: what the task names (identifiers, files,
+tickets, errors), stack traces in matching captures, notes/clips/commits that match, recent
+attention (decays over ~12h), git co-change with the seeds, and callers/callees (name-resolved,
+so approximate; SCIP import is the planned upgrade). The pack includes full code for the top
+methods, signatures for the next ones, related history, and a one-line reason for every item.
+
+**Hooks.** `cairn agent-hook <agent> <event>` is the single handler all three tools call:
+
+| Tool | Installed to | On session start | On each prompt | After an edit |
+|---|---|---|---|---|
+| Claude Code | `~/.claude/settings.json` | primer pack (~700 tokens) | task pack (`prompt_budget_tokens`, default 1800) | records the file |
+| Codex CLI | `~/.codex/hooks.json` (+ MCP in `config.toml`) | same | same | records `apply_patch` files |
+| Copilot (VS Code agent, CLI) | `~/.copilot/hooks/cairn.json` | same | same (where Copilot honors it) | records the file |
+
+Hooks time out after 10 seconds and print nothing if Cairn isn't running, so they never block an
+agent. Re-running the installer updates the exe path and leaves your other hooks alone; the first
+run backs up the original file as `*.cairn-bak`.
+
+**Is it helping?** Every pack records the files it contained; every agent edit records whether
+that file was in a pack earlier in the same session. The Context page reports the hit rate per
+agent. That's the evidence for whether personal context improves agent work.
+
 ### Claude Code integration (MCP)
 
 `cairn.exe mcp` is a stdio MCP server that talks to the running Cairn. Tools:
 
 | Tool | Use |
 |---|---|
+| `cairn_context` | A ranked context pack for a task, with code and reasons |
 | `cairn_recent_context` | What the user's been doing for the last N hours: focus stats, most-touched entities, timeline with clips and notes |
 | `cairn_search` | Full-text search over everything captured |
 | `cairn_entity` | Everything connected to a repo, file, ticket, error or person |
@@ -137,6 +199,26 @@ tokenizer_path = "C:\\models\\qwen2.5-1.5b-instruct\\tokenizer.json"
 Qwen2.5 Instruct GGUFs: 0.5B is instant but limited, 1.5B is the sweet spot on a laptop CPU, 3B if
 you can wait. Good for briefs, digests and tagging. Keep Review and Tests on Bedrock.
 
+## Art
+
+The UI's illustrations are generated with **Codex CLI's built-in `$imagegen`**. Every art slot (the
+Today hero for morning, afternoon and evening; the Workbench and Context headers; empty states) has
+a prompt in `web/src/art/prompts.json`, all sharing one style: ink line and gray wash on white
+paper with a single Nationwide-blue accent, no text.
+
+```powershell
+npm i -g @openai/codex; codex login      # once
+cd web
+pnpm art                  # generate every slot that has no image yet (~1 min each)
+pnpm art today-morning    # regenerate one slot
+pnpm build                # bake the images into ui/dist/index.html, then cargo build
+```
+
+Images land in `web/src/art/generated/` and are inlined into the single HTML file the exe embeds.
+Until a slot has an image, it draws generative art with Effect UI's Canvas instead: a cairn of
+ink-and-wash stones built from your real work, one stone per thread, sized by attention, over
+faint topographic contours. On Today, that cairn is yesterday's work.
+
 ## Privacy and governance
 
 Conservative defaults, because this is a workstation monitor at an insurer:
@@ -151,6 +233,9 @@ Conservative defaults, because this is a workstation monitor at an insurer:
 - **Local-only API** on `127.0.0.1` with a Host-header check (blocks DNS rebinding) and JSON-only
   POSTs, which other websites can't send without a CORS preflight Cairn never answers.
 - **Pause** from the header switch or the tray. Delete any capture from any list.
+- **Code stays local.** The index stores symbol names, signatures and line ranges in the local
+  SQLite file; code bodies are read from disk only when a pack is built, and only go to the agent
+  you are already using in that repo.
 
 Run clipboard capture past InfoSec before sharing Cairn beyond yourself.
 
@@ -166,8 +251,9 @@ Run clipboard capture past InfoSec before sharing Cairn beyond yourself.
 │   SQLite (WAL): events · nodes · edges · FTS5 · embeddings         │
 │ main thread: tray + global hotkeys (Win32 message loop)            │
 └────────────────────────────────────────────────────────────────────┘
-  cairn mcp     stdio MCP server → localhost API
-  cairn commit  post-commit hook → localhost API
+  cairn mcp           stdio MCP server → localhost API
+  cairn commit        post-commit hook → localhost API
+  cairn agent-hook    Claude Code / Copilot / Codex hooks → localhost API
 ```
 
 ```
@@ -176,9 +262,12 @@ src/
   store.rs     SQLite schema, graph, FTS       extract.rs   entities, classification, redaction
   assist.rs    ask/act/digest/brief/focus      server.rs    API + embedded UI
   mcp.rs       MCP server for Claude Code      gitcap.rs    commit hook
-  demo.rs      fictional demo days             shell.rs     tray + hotkeys
+  agent.rs     agent hooks, installers, stats  demo.rs      fictional demo days
+  shell.rs     tray + hotkeys
+  code/        parse.rs (tree-sitter) · index.rs · join.rs · pack.rs (ranking)
   llm/         bedrock.rs · local.rs · embedded.rs
 web/           the UI source (Effect UI + TypeScript), builds to ui/dist/index.html
+web/src/art/   Codex art prompts, generated images, and the generative Canvas fallback
 ```
 
 ### Working on the UI
@@ -202,7 +291,9 @@ guide at `web/node_modules/@effect/ui/AGENTS.md` once installed; `CLAUDE.md` poi
 ### Tests
 
 `cargo test` covers extraction, redaction, repo merging, the graph store, grounded Q&A with a fake
-model, commit capture, and resume/focus stats on the demo days.
+model, commit capture, resume/focus stats on the demo days, tree-sitter parsing for all seven
+languages, stack-frame and diff-hunk joins, hook payloads from all three agents, hook-config merging,
+and an end-to-end context pack built from a real temporary git repo.
 
 ## CLI
 
@@ -212,14 +303,23 @@ cairn --open               run and open the UI
 cairn --demo --open        fictional data, separate db, no capture
 cairn --paths              config and database locations
 cairn --install-autostart  start at login (HKCU Run key, no admin)
+cairn index [path]         index a repo for context packs
 cairn hook install         post-commit hook in the current repo
+cairn hook install-agents  hooks for Claude Code, Codex CLI and Copilot (--project for repo files)
+cairn hook install-claude | install-codex | install-copilot
 cairn mcp                  MCP server over stdio
 ```
 
 ## Next
 
-1. **Weekly retro**: the digest over seven days, with trends per repo and focus.
-2. **Better sources**: the active browser URL via UI Automation, and Outlook/Teams metadata via Graph if allowed.
-3. **Opt-in OCR** with `Windows.Media.Ocr` for apps whose titles say nothing (mainframe emulators, Citrix).
-4. **Proactive nudges**: a toast when you've context-switched 30 times in an hour, or when today's
+1. **SCIP import** for exact cross-references where a repo can produce an index (scip-java,
+   scip-typescript), replacing name-based call resolution.
+2. **Learn the ranking** from the hit-rate data: weight the signals that predicted the files agents
+   actually edited.
+3. **Team context engine**: query a shared code index as one more source, and optionally report
+   pack hit rates upward as AI-DLC evidence.
+4. **Weekly retro**: the digest over seven days, with trends per repo and focus.
+5. **Better sources**: the active browser URL via UI Automation, and Outlook/Teams metadata via Graph if allowed.
+6. **Opt-in OCR** with `Windows.Media.Ocr` for apps whose titles say nothing (mainframe emulators, Citrix).
+7. **Proactive nudges**: a toast when you've context-switched 30 times in an hour, or when today's
    commits touch a file tied to an open error from yesterday.

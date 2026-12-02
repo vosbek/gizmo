@@ -6,6 +6,7 @@ import { AnswerView, ErrorNote, EventTable } from "#components/Views"
 import { ChangeEvent } from "../pages/SearchPage.ts"
 import { Command, Component, UiSchema } from "@effect/ui"
 import { Button } from "@effect/ui-kit"
+import { ArtSlot, type Slot } from "../art/Art.ts"
 import { Html } from "@effect/ui/html"
 import { Effect, Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
@@ -55,6 +56,11 @@ const CopyText = Command.make(
 const DEV = new Set(["VS Code", "Visual Studio", "IntelliJ", "Terminal", "PowerShell", "cursor", "windsurf", "cmd", "wsl"])
 const MEET = new Set(["Teams", "Outlook", "zoom", "webex", "Slack"])
 const category = (app: string) => (DEV.has(app) ? "dev" : MEET.has(app) ? "meet" : "other")
+
+const timeSlot = (): Slot => {
+  const h = new Date().getHours()
+  return h < 12 ? "today-morning" : h < 17 ? "today-afternoon" : "today-evening"
+}
 
 const hoursSinceMidnight = (): number => {
   const midnight = new Date()
@@ -158,11 +164,24 @@ export const TodayPage = Html.component({
     const briefing = h.isRunning(WriteSummary, { which: "brief" })
     const digesting = h.isRunning(WriteSummary, { which: "digest" })
     return h.section.class("page").children(
-      h.header.class("page-head").children(
-        h.h1(greeting()),
-        h.p.class("lede").children(
-          AsyncResult.isSuccess(focus) ? focusSentence(focus.value) : "Reading today's captures…"
-        )
+      h.header.class("page-head hero").children(
+        h.div.class("hero-text").children(
+          h.h1(greeting()),
+          h.p.class("lede").children(
+            AsyncResult.isSuccess(focus) ? focusSentence(focus.value) : "Reading today's captures…"
+          )
+        ),
+        // Yesterday's threads, stacked as a cairn: biggest stone is where most time went.
+        ArtSlot(h, timeSlot(), {
+          stones: AsyncResult.isSuccess(resume) && resume.value !== null
+            ? resume.value.threads.map((n) => ({ label: n.label, weight: n.weight, kind: n.kind }))
+            : [],
+          seed: AsyncResult.isSuccess(resume) && resume.value !== null ? String(resume.value.day_start) : "today",
+          labels: true,
+          width: 480,
+          height: 290,
+          className: "hero-art"
+        })
       ),
       AsyncResult.isFailure(timeline) && ErrorNote(h, "Can't reach Cairn. Is cairn.exe running in the tray?"),
 

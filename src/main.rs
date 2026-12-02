@@ -1,8 +1,10 @@
 // No console window in release builds on Windows.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod agent;
 mod assist;
 mod capture;
+mod code;
 mod config;
 mod demo;
 mod extract;
@@ -50,20 +52,64 @@ fn main() -> Result<()> {
     }
     // Subcommands that talk to an already-running Cairn.
     match args.get(1).map(String::as_str) {
-        Some("mcp") | Some("commit") => {
+        Some("mcp") | Some("commit") | Some("agent-hook") | Some("index") => {
             let port = config::Config::load_or_create(&paths.config_file)?.port;
             let rt = tokio::runtime::Runtime::new()?;
-            return if args[1] == "mcp" {
-                rt.block_on(mcp::serve(port))
-            } else {
-                rt.block_on(gitcap::send_head(port))
+            return match args[1].as_str() {
+                "mcp" => rt.block_on(mcp::serve(port)),
+                "commit" => rt.block_on(gitcap::send_head(port)),
+                "agent-hook" => {
+                    let agent = args.get(2).map(String::as_str).unwrap_or("claude");
+                    let event = args.get(3).map(String::as_str).unwrap_or("");
+                    // Never fail the agent's hook.
+                    let _ = rt.block_on(agent::run_hook(port, agent, event));
+                    Ok(())
+                }
+                _ => {
+                    attach_console();
+                    let path = args.get(2).cloned().unwrap_or_else(|| ".".into());
+                    let abs = std::fs::canonicalize(&path)?;
+                    let r = rt.block_on(mcp::Client::new(port).post(
+                        "/api/code/repos",
+                        serde_json::json!({ "path": abs.to_string_lossy() }),
+                    ));
+                    match r {
+                        Ok(_) => println!("Indexing {} (watch the Context page)", abs.display()),
+                        Err(e) => println!("{e:#}"),
+                    }
+                    Ok(())
+                }
             };
         }
         Some("hook") => {
-            if args.get(2).map(String::as_str) == Some("install") {
-                return gitcap::install_hook();
+            let project = args.iter().any(|a| a == "--project");
+            match args.get(2).map(String::as_str) {
+                Some("install") => return gitcap::install_hook(),
+                Some("install-claude") => println!(
+                    "Claude Code hooks written to {}",
+                    agent::install_claude(project)?.display()
+                ),
+                Some("install-codex") => {
+                    for p in agent::install_codex(project)? {
+                        println!("Codex config written to {}", p.display());
+                    }
+                }
+                Some("install-copilot") => println!(
+                    "Copilot hooks written to {}",
+                    agent::install_copilot(project)?.display()
+                ),
+                Some("install-agents") => {
+                    println!("Claude Code: {}", agent::install_claude(project)?.display());
+                    for p in agent::install_codex(project)? {
+                        println!("Codex:       {}", p.display());
+                    }
+                    println!(
+                        "Copilot:     {}",
+                        agent::install_copilot(project)?.display()
+                    );
+                }
+                _ => println!("{HOOK_HELP}"),
             }
-            println!("usage: cairn hook install   (run inside a git repo)");
             return Ok(());
         }
         Some("help") | Some("--help") | Some("-h") => {
@@ -112,11 +158,24 @@ fn main() -> Result<()> {
         llm,
         redactor: Arc::new(extract::Redactor::new(&cfg.privacy.redact_patterns)),
     });
+    let index_kick = Arc::new(AtomicBool::new(false));
+    if cfg.code.enabled {
+        code::index::Indexer {
+            store: store.clone(),
+            kick: index_kick.clone(),
+            roots: cfg.code.roots.clone(),
+        }
+        .spawn(std::time::Duration::from_secs(
+            cfg.code.reindex_secs.max(10),
+        ));
+    }
     let state = server::AppState {
         store,
         assistant: assistant.clone(),
         paused: paused.clone(),
         port: cfg.port,
+        index_kick,
+        prompt_budget: cfg.code.prompt_budget_tokens,
     };
     let addr = SocketAddr::from(([127, 0, 0, 1], cfg.port));
     let url = format!("http://127.0.0.1:{}", cfg.port);
@@ -180,6 +239,14 @@ fn attach_console() {
     }
 }
 
+const HOOK_HELP: &str = "cairn hook <command> [--project]
+
+  install          post-commit hook in the current git repo
+  install-claude   Claude Code   ~/.claude/settings.json      (--project: .claude/settings.json)
+  install-codex    Codex CLI     ~/.codex/hooks.json + MCP     (--project: .codex/hooks.json)
+  install-copilot  Copilot       ~/.copilot/hooks/cairn.json   (--project: .github/hooks/cairn.json)
+  install-agents   all three";
+
 const HELP: &str = "cairn — always-on work companion
 
 USAGE
@@ -189,7 +256,9 @@ USAGE
   cairn --demo --open        try it on two fictional days (separate db, no capture)
   cairn --paths              print config and database locations
   cairn --install-autostart  start at login (per-user)
+  cairn index [path]         index a repo for context packs (any path inside it)
   cairn hook install         add a post-commit hook to the current git repo
+  cairn hook install-agents  context hooks for Claude Code, Codex CLI and Copilot (add --project for repo-level)
   cairn commit               send HEAD to Cairn (what the hook runs)
   cairn mcp                  MCP server over stdio for Claude Code:
                                claude mcp add cairn -- <path-to>/cairn.exe mcp";
