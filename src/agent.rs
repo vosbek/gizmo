@@ -398,15 +398,66 @@ fn load_json(path: &Path) -> Result<Value> {
     })
 }
 
-/// Claude Code: ~/.claude/settings.json (or .claude/settings.json with --project).
-pub fn install_claude(project: bool) -> Result<PathBuf> {
-    let path = if project {
-        PathBuf::from(".claude/settings.json")
+/// Where hooks go. For this user: under the home folder, for every repo. For one repo
+/// (`repo`): under the root of the git repo the command runs in (the current folder outside one).
+fn scope_root(repo: bool) -> Result<PathBuf> {
+    if !repo {
+        return home();
+    }
+    let cwd = std::env::current_dir()?;
+    Ok(
+        crate::team::git_in(&cwd, &["rev-parse", "--show-toplevel"], None)
+            .map(|s| PathBuf::from(s.trim()))
+            .unwrap_or(cwd),
+    )
+}
+
+/// Claude Code: ~/.claude/settings.json, or <repo>/.claude/settings.json.
+pub fn claude_file(repo: bool) -> Result<PathBuf> {
+    Ok(scope_root(repo)?.join(".claude").join("settings.json"))
+}
+
+/// Codex CLI: ~/.codex, or <repo>/.codex (hooks.json; config.toml for the user's MCP server).
+pub fn codex_dir(repo: bool) -> Result<PathBuf> {
+    Ok(scope_root(repo)?.join(".codex"))
+}
+
+/// Copilot: ~/.copilot/hooks/gizmo.json, or <repo>/.github/hooks/gizmo.json.
+pub fn copilot_file(repo: bool) -> Result<PathBuf> {
+    let root = scope_root(repo)?;
+    Ok(if repo {
+        root.join(".github").join("hooks").join("gizmo.json")
     } else {
-        home()?.join(".claude/settings.json")
-    };
+        root.join(".copilot").join("hooks").join("gizmo.json")
+    })
+}
+
+/// Claude Code, for this user or (`repo`) the repo the command runs in.
+pub fn install_claude(repo: bool) -> Result<PathBuf> {
+    let path = claude_file(repo)?;
     install_claude_at(&path)?;
     Ok(path)
+}
+
+/// Takes Gizmo's Claude Code hooks out; true if there were any.
+pub fn remove_claude(repo: bool) -> Result<(PathBuf, bool)> {
+    let path = claude_file(repo)?;
+    let removed = crate::setup::remove_claude_at(&path)?;
+    Ok((path, removed))
+}
+
+/// Takes Gizmo's Codex hooks (and, for the user, its MCP server) out.
+pub fn remove_codex(repo: bool) -> Result<(PathBuf, bool)> {
+    let dir = codex_dir(repo)?;
+    let removed = crate::setup::remove_codex_at(&dir)?;
+    Ok((dir.join("hooks.json"), removed))
+}
+
+/// Deletes Gizmo's Copilot hook file.
+pub fn remove_copilot(repo: bool) -> Result<(PathBuf, bool)> {
+    let path = copilot_file(repo)?;
+    let removed = crate::setup::remove_copilot_at(&path)?;
+    Ok((path, removed))
 }
 
 pub fn install_claude_at(path: &Path) -> Result<()> {
@@ -445,14 +496,9 @@ pub fn install_claude_at(path: &Path) -> Result<()> {
     write_json_with_backup(path, &v)
 }
 
-/// Codex CLI: ~/.codex/hooks.json (or .codex/hooks.json), plus the MCP server in config.toml.
-pub fn install_codex(project: bool) -> Result<Vec<PathBuf>> {
-    let base = if project {
-        PathBuf::from(".codex")
-    } else {
-        home()?.join(".codex")
-    };
-    install_codex_at(&base, !project)
+/// Codex CLI hooks; for the user also the MCP server in config.toml.
+pub fn install_codex(repo: bool) -> Result<Vec<PathBuf>> {
+    install_codex_at(&codex_dir(repo)?, !repo)
 }
 
 /// Hooks in `base`/hooks.json; with `mcp`, also the MCP server in `base`/config.toml.
@@ -506,14 +552,9 @@ pub fn install_codex_at(base: &Path, mcp: bool) -> Result<Vec<PathBuf>> {
     Ok(written)
 }
 
-/// GitHub Copilot (VS Code agent mode, Copilot CLI): ~/.copilot/hooks/gizmo.json
-/// (or .github/hooks/gizmo.json with --project).
-pub fn install_copilot(project: bool) -> Result<PathBuf> {
-    let path = if project {
-        PathBuf::from(".github/hooks/gizmo.json")
-    } else {
-        home()?.join(".copilot/hooks/gizmo.json")
-    };
+/// GitHub Copilot (VS Code agent mode, Copilot CLI).
+pub fn install_copilot(repo: bool) -> Result<PathBuf> {
+    let path = copilot_file(repo)?;
     install_copilot_at(&path)?;
     Ok(path)
 }

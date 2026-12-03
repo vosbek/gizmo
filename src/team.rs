@@ -2,7 +2,7 @@
 //!
 //! Each engineer's Gizmo writes one small commit per branch it worked on to
 //! `refs/gizmo/threads/<branch>/<author>` and pushes it when the branch is pushed
-//! (pre-push hook). `gizmo hook install` adds a fetch refspec, so a normal
+//! (pre-push hook). `gizmo hook install git` adds a fetch refspec, so a normal
 //! `git fetch` brings teammates' handovers. No server: whoever can read the repo
 //! can read its threads.
 //!

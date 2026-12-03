@@ -195,32 +195,52 @@ fn install_agents(home: &Path) -> Result<()> {
 }
 
 fn remove_agents(home: &Path) -> Result<()> {
-    for file in [
-        home.join(".claude/settings.json"),
-        home.join(".codex/hooks.json"),
-    ] {
-        let Ok(raw) = std::fs::read_to_string(&file) else {
-            continue;
-        };
-        let Ok(mut v) = serde_json::from_str::<Value>(&raw) else {
-            continue;
-        };
-        if strip_gizmo_hooks(&mut v) {
-            std::fs::write(&file, serde_json::to_string_pretty(&v)? + "\n")?;
-        }
-    }
-    let cfg = home.join(".codex/config.toml");
+    remove_claude_at(&home.join(".claude/settings.json"))?;
+    remove_codex_at(&home.join(".codex"))?;
+    remove_copilot_at(&home.join(".copilot/hooks/gizmo.json"))?;
+    Ok(())
+}
+
+/// Takes Gizmo's handlers out of a Claude Code settings file. True if something was removed.
+pub fn remove_claude_at(file: &Path) -> Result<bool> {
+    strip_hooks_file(file)
+}
+
+/// Takes Gizmo out of a Codex folder: its hooks.json handlers and the MCP server in config.toml.
+pub fn remove_codex_at(base: &Path) -> Result<bool> {
+    let mut changed = strip_hooks_file(&base.join("hooks.json"))?;
+    let cfg = base.join("config.toml");
     if let Ok(raw) = std::fs::read_to_string(&cfg) {
         let stripped = strip_codex_mcp(&raw);
         if stripped != raw {
             std::fs::write(&cfg, stripped)?;
+            changed = true;
         }
     }
-    let copilot = home.join(".copilot/hooks/gizmo.json");
-    if copilot.exists() {
-        std::fs::remove_file(copilot)?;
+    Ok(changed)
+}
+
+/// Copilot's hook file is Gizmo's own, so it goes entirely.
+pub fn remove_copilot_at(file: &Path) -> Result<bool> {
+    if !file.exists() {
+        return Ok(false);
     }
-    Ok(())
+    std::fs::remove_file(file)?;
+    Ok(true)
+}
+
+fn strip_hooks_file(file: &Path) -> Result<bool> {
+    let Ok(raw) = std::fs::read_to_string(file) else {
+        return Ok(false);
+    };
+    let Ok(mut v) = serde_json::from_str::<Value>(&raw) else {
+        return Ok(false);
+    };
+    if !strip_gizmo_hooks(&mut v) {
+        return Ok(false);
+    }
+    std::fs::write(file, serde_json::to_string_pretty(&v)? + "\n")?;
+    Ok(true)
 }
 
 // ---------------------------------------------------------------- git
@@ -429,6 +449,31 @@ mod tests {
             json!({"hooks": {"Stop": [{"hooks": [{"command": "x agent-hook claude Stop"}]}]}});
         strip_gizmo_hooks(&mut only);
         assert_eq!(only, json!({}));
+    }
+
+    #[test]
+    fn each_agent_installs_and_removes_in_a_repo_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        let claude = repo.join(".claude/settings.json");
+        std::fs::create_dir_all(claude.parent().unwrap()).unwrap();
+        std::fs::write(&claude, r#"{"model": "x"}"#).unwrap();
+        crate::agent::install_claude_at(&claude).unwrap();
+        crate::agent::install_codex_at(&repo.join(".codex"), false).unwrap();
+        let copilot = repo.join(".github/hooks/gizmo.json");
+        crate::agent::install_copilot_at(&copilot).unwrap();
+
+        assert!(remove_claude_at(&claude).unwrap());
+        assert!(remove_codex_at(&repo.join(".codex")).unwrap());
+        assert!(remove_copilot_at(&copilot).unwrap());
+
+        let left: Value = serde_json::from_str(&std::fs::read_to_string(&claude).unwrap()).unwrap();
+        assert_eq!(left, json!({"model": "x"}), "the user's own settings stay");
+        assert!(!copilot.exists());
+        // A second removal finds nothing and says so.
+        assert!(!remove_claude_at(&claude).unwrap());
+        assert!(!remove_codex_at(&repo.join(".codex")).unwrap());
+        assert!(!remove_copilot_at(&copilot).unwrap());
     }
 
     #[test]

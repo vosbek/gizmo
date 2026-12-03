@@ -25,7 +25,7 @@ mod store;
 mod team;
 mod threads;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::net::SocketAddr;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -142,60 +142,9 @@ fn main() -> Result<()> {
             return shell::run_window(url, paths.db_file.with_file_name("webview"));
         }
         Some("hook") => {
-            let project = args.iter().any(|a| a == "--project");
-            match args.get(2).map(String::as_str) {
-                Some("install") => return gitcap::install_hook(),
-                Some("install-all") | Some("remove-all") => {
-                    let store = store::Store::open(&paths.db_file)?;
-                    let s = if args[2] == "install-all" {
-                        setup::install_all(&store)?
-                    } else {
-                        setup::remove_all(&store)?
-                    };
-                    for a in &s.agents {
-                        let state = match (a.present, a.installed) {
-                            (_, true) => "installed",
-                            (true, false) => "not installed",
-                            (false, false) => "not on this machine",
-                        };
-                        println!("{:<12} {state}", a.name);
-                    }
-                    for r in &s.repos {
-                        println!(
-                            "{:<12} git hooks {}",
-                            r.name,
-                            if r.commit && r.push { "on" } else { "off" }
-                        );
-                    }
-                    println!(
-                        "new repos get git hooks: {}",
-                        if s.auto { "yes" } else { "no" }
-                    );
-                }
-                Some("install-claude") => println!(
-                    "Claude Code hooks written to {}",
-                    agent::install_claude(project)?.display()
-                ),
-                Some("install-codex") => {
-                    for p in agent::install_codex(project)? {
-                        println!("Codex config written to {}", p.display());
-                    }
-                }
-                Some("install-copilot") => println!(
-                    "Copilot hooks written to {}",
-                    agent::install_copilot(project)?.display()
-                ),
-                Some("install-agents") => {
-                    println!("Claude Code: {}", agent::install_claude(project)?.display());
-                    for p in agent::install_codex(project)? {
-                        println!("Codex:       {}", p.display());
-                    }
-                    println!(
-                        "Copilot:     {}",
-                        agent::install_copilot(project)?.display()
-                    );
-                }
-                _ => println!("{HOOK_HELP}"),
+            match parse_hook_args(&args[2..]) {
+                Some((action, what, repo)) => run_hook(&paths, action, what, repo)?,
+                None => println!("{HOOK_HELP}"),
             }
             return Ok(());
         }
@@ -462,17 +411,124 @@ fn attach_console() {
     }
 }
 
-const HOOK_HELP: &str = "gizmo hook <command> [--project]
+/// `gizmo hook <install|remove> [what] [--repo]` → (action, what, repo). The older spellings
+/// (`install-claude`, `install-agents --project`, `install-all`, ...) still work.
+fn parse_hook_args(args: &[String]) -> Option<(&'static str, &'static str, bool)> {
+    let repo = args.iter().any(|a| a == "--repo" || a == "--project");
+    let words: Vec<&str> = args
+        .iter()
+        .map(String::as_str)
+        .filter(|a| !a.starts_with("--"))
+        .collect();
+    let (action, what) = match words.as_slice() {
+        [w, ..] if w.contains('-') => w.split_once('-')?,
+        [a, w, ..] => (*a, *w),
+        // Bare `install` has always meant this repo's git hooks.
+        [a] => (*a, "git"),
+        [] => return None,
+    };
+    let action = ["install", "remove"].into_iter().find(|x| *x == action)?;
+    let what = ["agents", "claude", "codex", "copilot", "git", "all"]
+        .into_iter()
+        .find(|x| *x == what)?;
+    Some((action, what, repo))
+}
 
-  install-all      everything, for this user: agent hooks (Claude Code, Codex, Copilot, for
-                   whichever is installed) and git hooks in every repo Gizmo knows, and new ones
-  remove-all       take every Gizmo hook out again; other hooks and settings are kept
-  install          commit and push hooks in the current git repo: captures commits,
-                   shares this repo's threads with the team through git
-  install-claude   Claude Code   ~/.claude/settings.json      (--project: .claude/settings.json)
-  install-codex    Codex CLI     ~/.codex/hooks.json + MCP     (--project: .codex/hooks.json)
-  install-copilot  Copilot       ~/.copilot/hooks/gizmo.json   (--project: .github/hooks/gizmo.json)
-  install-agents   all three";
+fn run_hook(paths: &config::Paths, action: &str, what: &str, repo: bool) -> Result<()> {
+    let install = action == "install";
+    let scope = if repo { "this repo" } else { "this user" };
+    if what == "all" && !repo {
+        let store = store::Store::open(&paths.db_file)?;
+        let s = if install {
+            setup::install_all(&store)?
+        } else {
+            setup::remove_all(&store)?
+        };
+        for a in &s.agents {
+            let state = match (a.present, a.installed) {
+                (_, true) => "installed",
+                (true, false) => "not installed",
+                (false, false) => "not on this machine",
+            };
+            println!("{:<12} {state}", a.name);
+        }
+        for r in &s.repos {
+            let on = if r.commit && r.push { "on" } else { "off" };
+            println!("{:<12} git hooks {on}", r.name);
+        }
+        println!("new repos get git hooks: {}", if s.auto { "yes" } else { "no" });
+        return Ok(());
+    }
+    let agents = match what {
+        "agents" | "all" => vec!["claude", "codex", "copilot"],
+        "git" => vec![],
+        one => vec![one],
+    };
+    for agent in agents {
+        let name = match agent {
+            "claude" => "Claude Code",
+            "codex" => "Codex CLI",
+            _ => "Copilot",
+        };
+        if install {
+            let path = match agent {
+                "claude" => agent::install_claude(repo)?,
+                "codex" => agent::install_codex(repo)?.remove(0),
+                _ => agent::install_copilot(repo)?,
+            };
+            println!("{name:<12} installed for {scope}   {}", path.display());
+        } else {
+            let (path, removed) = match agent {
+                "claude" => agent::remove_claude(repo)?,
+                "codex" => agent::remove_codex(repo)?,
+                _ => agent::remove_copilot(repo)?,
+            };
+            let state = if removed { "removed" } else { "nothing to remove" };
+            println!("{name:<12} {state} for {scope}   {}", path.display());
+        }
+    }
+    if what == "git" || what == "all" {
+        if install {
+            gitcap::install_hook()?;
+        } else {
+            let cwd = std::env::current_dir()?;
+            let root = std::path::PathBuf::from(
+                team::git_in(&cwd, &["rev-parse", "--show-toplevel"], None)
+                    .context("not inside a git repo")?
+                    .trim(),
+            );
+            setup::remove_repo(&root)?;
+            println!("git hooks    removed from {}", root.display());
+        }
+    }
+    Ok(())
+}
+
+const HOOK_HELP: &str = "gizmo hook install|remove <what> [--repo]
+
+Gizmo works with any coding agent that has hooks. Claude Code, GitHub Copilot and Codex CLI
+all call the same handler (gizmo agent-hook) at the same moments (session start, each prompt,
+after an edit) and get the same context pack. No agent is preferred.
+
+  what     agents    Claude Code, Codex CLI and Copilot
+           claude    codex    copilot    just one of them
+           git       commit and push hooks in this repo (team threads)
+           all       agents and git hooks
+  --repo   only the repo you're in: files inside the repo instead of your user settings
+
+  This user, every repo       gizmo hook install agents
+  Just this repo              gizmo hook install agents --repo
+  Remove for this user        gizmo hook remove agents
+  Remove from this repo       gizmo hook remove agents --repo
+  Everything, every repo      gizmo hook install all        (gizmo hook remove all undoes it)
+
+  Files         this user                         --repo
+  Claude Code   ~/.claude/settings.json           <repo>/.claude/settings.json
+  Codex CLI     ~/.codex/hooks.json (+ MCP)       <repo>/.codex/hooks.json
+  Copilot       ~/.copilot/hooks/gizmo.json       <repo>/.github/hooks/gizmo.json
+  git           (every known repo, with all)      <repo>/.git/hooks/post-commit, pre-push
+
+Removing takes out only Gizmo's entries; your other hooks and settings stay.";
 
 const HELP: &str = "gizmo — always-on work companion
 
@@ -486,8 +542,10 @@ USAGE
   gizmo ocr [--hwnd N]       print the text in a window (default: the one in front) via Windows OCR
   gizmo --install-autostart  start at login (per-user)
   gizmo index [path]         index a repo for context packs (any path inside it)
-  gizmo hook install         add commit and push hooks to the current git repo (team threads)
-  gizmo hook install-agents  context hooks for Claude Code, Codex CLI and Copilot (add --project for repo-level)
+  gizmo hook install agents  context hooks for any agent: Claude Code, Codex CLI, Copilot
+                             (for this user; add --repo for just this repo)
+  gizmo hook remove agents   take them out again (--repo: from this repo)
+  gizmo hook                 every hook command, and which files each one writes
   gizmo commit               send HEAD to Gizmo (what the hook runs)
   gizmo team-push [remote]   publish this branch's thread handover (what the pre-push hook runs)
   gizmo mcp                  MCP server over stdio for Claude Code:
@@ -496,6 +554,24 @@ USAGE
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hook_commands_read_new_and_old_spellings() {
+        let p = |v: &[&str]| parse_hook_args(&strings(v));
+        assert_eq!(p(&["install", "agents"]), Some(("install", "agents", false)));
+        assert_eq!(p(&["remove", "claude", "--repo"]), Some(("remove", "claude", true)));
+        assert_eq!(p(&["remove", "all"]), Some(("remove", "all", false)));
+        assert_eq!(p(&["install"]), Some(("install", "git", false)));
+        assert_eq!(p(&["remove"]), Some(("remove", "git", false)));
+        // Older spellings.
+        assert_eq!(p(&["install-agents", "--project"]), Some(("install", "agents", true)));
+        assert_eq!(p(&["install-copilot"]), Some(("install", "copilot", false)));
+        assert_eq!(p(&["remove-all"]), Some(("remove", "all", false)));
+        // Anything else shows the help.
+        assert_eq!(p(&[]), None);
+        assert_eq!(p(&["install", "cursor"]), None);
+        assert_eq!(p(&["help"]), None);
+    }
 
     fn strings(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()

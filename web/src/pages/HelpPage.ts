@@ -17,7 +17,7 @@ export const HelpPageEvents = UiSchema.TaggedEnum({
 
 const STEPS: ReadonlyArray<readonly [string, string]> = [
   ["Leave it running.", "Gizmo lives in the tray. It notes the window in front, what you copy and, when it's on, the text on screen, then forgets the rest. Pause it any time with the switch at the top right."],
-  ["Connect your coding agents.", "On Context, click Install hooks everywhere. Claude Code, Codex and Copilot then get the code and history that matter for each prompt, and every repo you work in gets commit and push hooks."],
+  ["Connect your coding agents.", "Any agent with hooks works: Claude Code, Copilot and Codex all get the same context, so you can switch between them. On Context, click Install hooks everywhere, or run gizmo hook install agents for your user, or add --repo for one repo only. gizmo hook remove agents (with --repo for a repo) takes them out."],
   ["Look back.", "Today shows where the day went. Threads groups work by ticket and branch; tag threads into workstreams. Search finds anything you captured, and Ask answers questions about it."],
   ["Work on something.", "Paste a stack trace, a diff or a ticket into Workbench and pick an action. That's the only time a model is called, and only with what you chose."],
   ["Hand over.", "When you push a branch, its thread (prompts, files touched, commits) is shared with teammates through the repo, and their agents see it on the same branch."]

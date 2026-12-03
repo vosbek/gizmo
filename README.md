@@ -7,8 +7,15 @@ own history, and run code actions on whatever you paste.
 
 It is also a **personal context engine** for coding agents. Gizmo indexes the repos you work in,
 joins that code to what you've been doing (errors you hit, commits, decisions, attention), and
-hands Claude Code, GitHub Copilot and Codex CLI a ranked, budgeted context pack on every prompt,
-then measures whether the files the agent edited were in it.
+hands your coding agent a ranked, budgeted context pack on every prompt, then measures whether
+the files the agent edited were in it.
+
+**Any agent harness.** Gizmo isn't tied to one agent. Claude Code, GitHub Copilot (VS Code agent
+mode and the Copilot CLI) and Codex CLI share the same paradigm: they run a hook command at
+session start, on each prompt and after each edit, and they can call MCP tools. Gizmo plugs into
+exactly those two points, with one handler (`gizmo agent-hook`) and one MCP server (`gizmo mcp`), so
+every agent gets the same pack and is measured the same way. Use one, or switch between them
+mid-task: the history carries over. See [Hooks: install and remove](#hooks-install-and-remove).
 
 One `gizmo.exe`. One SQLite file. A tray icon and a native window. The UI is built with [Effect UI](https://ui.effect.website).
 Nothing leaves the machine unless you click an AI action.
@@ -33,14 +40,12 @@ Windows 10 or 11 with the WebView2 runtime (part of Windows 11 and of Edge).
    with `Alt 9`, or `Ctrl+,`) and go to **Model**: paste a Claude API key, or sign in with AWS for
    Bedrock (see [Models](#models)). **Test connection** checks it. With no model, capture, the
    timeline, graph, search and agent hooks still work.
-5. **Hooks, one click:** Context page, **Install hooks everywhere** (or `gizmo.exe hook install-all`).
-   Claude Code, Codex and Copilot, whichever you have, get context hooks in your user settings,
-   and every repo Gizmo knows, now or later, gets commit and push hooks (team threads).
-   **Remove all hooks** (`gizmo.exe hook remove-all`) takes out only Gizmo's entries.
-   Optionally also `claude mcp add gizmo -- "C:\path\to\gizmo.exe" mcp` for the on-demand tools
-   (`gizmo_related` and the rest).
-6. **One repo only:** `gizmo.exe hook install` in it. The `--project` variants of `install-claude`,
-   `install-codex` and `install-copilot` write repo-level agent files you can commit.
+5. **Hooks, one click:** Context page, **Install hooks everywhere** (or
+   `gizmo.exe hook install all`). Whichever agents you have (Claude Code, Codex, Copilot) get
+   context hooks in your user settings, and every repo Gizmo knows, now or later, gets commit and
+   push hooks (team threads). **Remove all hooks** (`gizmo.exe hook remove all`) takes out only
+   Gizmo's entries. Want hooks only for this user, or only in one repo? See
+   [Hooks: install and remove](#hooks-install-and-remove).
 
 **Upgrading:** quit Gizmo from the tray, replace the exe, start it again. The first start converts
 the old graph once (see [The work graph](#the-work-graph)); captures, threads and settings stay.
@@ -161,7 +166,7 @@ Threads add three small tables and no background work.
 
 ### Team threads
 
-`gizmo hook install` in a repo shares its threads with everyone who can read the repo, through
+`gizmo hook install git` in a repo shares its threads with everyone who can read the repo, through
 git, with no server:
 
 - **Publish**: when you push a branch, the pre-push hook writes a handover for that branch's thread
@@ -213,7 +218,7 @@ attention (decays over ~12h), git co-change with the seeds, and callers/callees 
 so approximate; SCIP import is the planned upgrade). The pack includes full code for the top
 methods, signatures for the next ones, related history, and a one-line reason for every item.
 
-**Hooks.** `gizmo agent-hook <agent> <event>` is the single handler all three tools call:
+**Hooks.** `gizmo agent-hook <agent> <event>` is the single handler every agent calls:
 
 | Tool | Installed to | On session start | On each prompt | After an edit |
 |---|---|---|---|---|
@@ -224,6 +229,46 @@ methods, signatures for the next ones, related history, and a one-line reason fo
 Hooks time out after 10 seconds and print nothing if Gizmo isn't running, so they never block an
 agent. Re-running the installer updates the exe path and leaves your other hooks alone; the first
 run backs up the original file as `*.gizmo-bak`.
+
+### Hooks: install and remove
+
+Two scopes. **This user** puts the hooks in your user settings, so they run in every repo you
+open. **This repo** (`--repo`) puts them in files inside the repo you're in (run it anywhere in the
+repo; Gizmo finds the root), so only that repo gets them. Pick one per agent; having both
+means the hook runs twice.
+
+| To | Run |
+|---|---|
+| Install for this user (every repo) | `gizmo hook install agents` |
+| Install in this repo only | `gizmo hook install agents --repo` |
+| Remove for this user | `gizmo hook remove agents` |
+| Remove from this repo | `gizmo hook remove agents --repo` |
+| One agent only | replace `agents` with `claude`, `codex` or `copilot` |
+| Commit and push hooks in this repo (team threads) | `gizmo hook install git` / `gizmo hook remove git` |
+| Everything: agents for this user, git hooks in every known repo and new ones | `gizmo hook install all` / `gizmo hook remove all` |
+
+Where each one writes:
+
+| Agent | This user | This repo (`--repo`) |
+|---|---|---|
+| Claude Code | `~/.claude/settings.json` | `<repo>/.claude/settings.json` |
+| Codex CLI | `~/.codex/hooks.json`, plus the MCP server in `~/.codex/config.toml` | `<repo>/.codex/hooks.json` |
+| Copilot | `~/.copilot/hooks/gizmo.json` | `<repo>/.github/hooks/gizmo.json` |
+| git | (every known repo, with `install all`) | `<repo>/.git/hooks/post-commit` and `pre-push` |
+
+Removing takes out only Gizmo's entries (any handler that runs `gizmo agent-hook`, and Gizmo's own
+Copilot file); your other hooks and settings stay. `gizmo hook` with nothing after it prints all of
+this. The older spellings (`install-agents --project`, `install-claude`, `install-all`, ...) still
+work.
+
+Repo files name `gizmo.exe` by its full path on your machine. Commit them only if your teammates
+install Gizmo at the same path; otherwise leave them uncommitted.
+
+**Other harnesses.** Any agent that can run a command on session start, prompt submit or after a
+tool call can use Gizmo the same way: run `gizmo agent-hook <name> <event>` with the hook's JSON on
+stdin. It prints the context as `hookSpecificOutput.additionalContext` (the Claude Code and Codex
+shape), or as top-level `additionalContext` when `<name>` is `copilot`. One that only speaks MCP can use
+`gizmo mcp` for context on demand.
 
 **Is it helping?** Every pack records the files it contained; every agent edit records whether
 that file was in a pack earlier in the same session. The Context page reports the hit rate per
@@ -498,11 +543,14 @@ gizmo --paths              config and database locations
                             a portable install, or a second copy that leaves your real one alone)
 gizmo --install-autostart  start at login (HKCU Run key, no admin)
 gizmo index [path]         index a repo for context packs
-gizmo hook install-all     every hook for this user: agents, and git hooks in every known repo
-gizmo hook remove-all      take them all out again (other hooks are kept)
-gizmo hook install         commit and push hooks in the current repo
-gizmo hook install-agents  hooks for Claude Code, Codex CLI and Copilot (--project for repo files)
-gizmo hook install-claude | install-codex | install-copilot
+gizmo hook install agents  context hooks for Claude Code, Codex CLI and Copilot, this user
+gizmo hook remove agents   take them out again
+     ... --repo            the same, in the repo you're in instead of your user settings
+     ... claude|codex|copilot   one agent instead of all three
+gizmo hook install git     commit and push hooks in this repo (remove git to undo)
+gizmo hook install all     everything: agents for this user, git hooks in every known repo
+gizmo hook remove all      take every Gizmo hook out (other hooks are kept)
+gizmo hook                 the full list, with the file each one writes
 gizmo mcp                  MCP server over stdio
 gizmo window --url <url>   just the window (the tray starts this for you)
 ```

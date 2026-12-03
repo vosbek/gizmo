@@ -437,14 +437,15 @@ export const ContextPage = Html.component({
         h.div.class("block-head").children(h.h2("Connect your agents")),
         h.pre.class("setup").children(
           [
-            "gizmo.exe hook install-agents        # Claude Code, Codex CLI and Copilot, for your user",
-            "gizmo.exe hook install-agents --project   # or just this repo (commit the files)",
-            "claude mcp add gizmo -- \"C:\\path\\to\\gizmo.exe\" mcp   # on-demand gizmo_context tool",
-            "gizmo.exe hook install               # capture commits in this repo"
+            "gizmo.exe hook install agents           # this user: hooks in every repo",
+            "gizmo.exe hook install agents --repo    # or only the repo you're in",
+            "gizmo.exe hook remove agents [--repo]   # take them out again",
+            "gizmo.exe hook install git              # capture commits in this repo",
+            "claude mcp add gizmo -- \"C:\\path\\to\\gizmo.exe\" mcp   # on-demand tools"
           ].join("\n")
         ),
         h.p.class("muted small").children(
-          "Hooks inject a pack on each prompt (capped by prompt_budget_tokens under [code] in config.toml) and a short primer at session start. If Gizmo isn't running they do nothing."
+          "Works with any agent that runs hooks: Claude Code, Copilot and Codex all call the same handler and get the same pack. Use claude, codex or copilot in place of agents for just one. Hooks add a pack on each prompt (capped by prompt_budget_tokens under [code] in config.toml) and a short primer at session start. If Gizmo isn't running they do nothing."
         )
       )
     )

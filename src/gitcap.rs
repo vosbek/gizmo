@@ -1,5 +1,5 @@
 //! Git integration.
-//!   gizmo hook install   add post-commit and pre-push hooks to the repo in the current directory
+//!   gizmo hook install git   add post-commit and pre-push hooks to the repo in the current directory
 //!   gizmo commit         (post-commit) send HEAD's commit to the running Gizmo
 //!   gizmo team-push      (pre-push) publish this branch's thread handover to the team (team.rs)
 //!

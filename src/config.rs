@@ -432,19 +432,50 @@ impl Paths {
     }
 
     /// The port hooks, MCP and `gizmo commit` call: the running Gizmo's, else config.toml's.
+    /// The file is `<port> <pid>`; once that process is gone (quit, crash) it no longer counts,
+    /// so a port another app now holds is never used.
     pub fn helper_port(&self, configured: u16) -> u16 {
         std::fs::read_to_string(self.port_file())
             .ok()
-            .and_then(|s| s.trim().parse::<u16>().ok())
-            .filter(|p| *p != 0)
+            .and_then(|s| {
+                let mut it = s.split_whitespace();
+                let port = it.next()?.parse::<u16>().ok().filter(|p| *p != 0)?;
+                let pid = it.next()?.parse::<u32>().ok()?;
+                process_alive(pid).then_some(port)
+            })
             .unwrap_or(configured)
     }
 
     /// Best effort: without the file, helpers fall back to config.toml's port.
     pub fn record_port(&self, port: u16) {
-        if let Err(e) = std::fs::write(self.port_file(), port.to_string()) {
+        let line = format!("{port} {}", std::process::id());
+        if let Err(e) = std::fs::write(self.port_file(), line) {
             tracing::warn!("couldn't record the port: {e}");
         }
+    }
+}
+
+/// Whether process `pid` is still running.
+pub fn process_alive(pid: u32) -> bool {
+    #[cfg(windows)]
+    // SAFETY: the handle from OpenProcess is checked for null and closed before returning.
+    unsafe {
+        use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+        use windows_sys::Win32::System::Threading::{
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return false;
+        }
+        let mut code = 0u32;
+        let ok = GetExitCodeProcess(h, &mut code) != 0;
+        CloseHandle(h);
+        ok && code == STILL_ACTIVE as u32
+    }
+    #[cfg(not(windows))]
+    {
+        std::path::Path::new(&format!("/proc/{pid}")).exists()
     }
 }
 
@@ -815,9 +846,27 @@ mod tests {
         // After the restart the new one records its port.
         p.record_port(7900);
         assert_eq!(p.helper_port(7900), 7900);
-        // A file that isn't a port is ignored.
+        // A file that isn't a port is ignored, and so is one without a process id (older Gizmo).
         std::fs::write(p.port_file(), "nope").unwrap();
         assert_eq!(p.helper_port(7900), 7900);
+        std::fs::write(p.port_file(), "7878").unwrap();
+        assert_eq!(p.helper_port(7900), 7900);
+    }
+
+    #[test]
+    fn a_port_left_by_a_gizmo_that_quit_is_ignored() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = paths_in(tmp.path()).unwrap();
+        // A child that has already exited stands in for a Gizmo that quit without restarting.
+        let mut child = std::process::Command::new(if cfg!(windows) { "cmd" } else { "true" })
+            .args(if cfg!(windows) { &["/C", "exit"][..] } else { &[][..] })
+            .spawn()
+            .unwrap();
+        let gone = child.id();
+        child.wait().unwrap();
+        std::fs::write(p.port_file(), format!("7878 {gone}")).unwrap();
+        assert_eq!(p.helper_port(7900), 7900);
+        assert!(process_alive(std::process::id()));
     }
 
     #[test]
