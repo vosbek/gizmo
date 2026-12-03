@@ -64,6 +64,7 @@ struct Inner {
 pub struct AwsMock {
     pub addr: std::net::SocketAddr,
     inner: Arc<Inner>,
+    server: tokio::task::AbortHandle,
 }
 
 impl AwsMock {
@@ -73,10 +74,27 @@ impl AwsMock {
         let addr = listener.local_addr()?;
         let inner = Arc::new(Inner::default());
         let app = router(inner.clone());
-        tokio::spawn(async move {
+        let server = tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
-        });
-        Ok(Self { addr, inner })
+        })
+        .abort_handle();
+        Ok(Self {
+            addr,
+            inner,
+            server,
+        })
+    }
+
+    /// Stops listening, as if AWS could not be reached; returns once the port refuses
+    /// connections. `AwsMock::start(port)` on the same port brings a fresh one back.
+    pub async fn stop(&self) {
+        self.server.abort();
+        for _ in 0..100 {
+            if tokio::net::TcpStream::connect(self.addr).await.is_err() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
 
     /// The base URL: use it as the endpoint of all three services.
@@ -212,10 +230,7 @@ async fn page() -> Html<&'static str> {
 /// session fail from now on, `/mock/refresh-fails/false` lets it work again.
 async fn control_refresh(State(m): State<Arc<Inner>>, Path(on): Path<bool>) -> String {
     m.fail_refresh.store(on, Ordering::SeqCst);
-    format!(
-        "refresh_token grant fails: {on}
-"
-    )
+    format!("refresh_token grant fails: {on}\n")
 }
 
 /// For manual runs: `/mock/advance/7200` ages every token and credential handed out by two
@@ -224,8 +239,7 @@ async fn control_refresh(State(m): State<Arc<Inner>>, Path(on): Path<bool>) -> S
 async fn control_advance(State(m): State<Arc<Inner>>, Path(secs): Path<u32>) -> String {
     m.clock_offset.fetch_add(secs as i64, Ordering::SeqCst);
     format!(
-        "mock clock is {} s ahead
-",
+        "mock clock is {} s ahead\n",
         m.clock_offset.load(Ordering::SeqCst)
     )
 }

@@ -105,6 +105,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/llm/sso/status", get(sso_status))
         .route("/api/llm/sso/accounts", get(sso_accounts))
         .route("/api/llm/sso/cancel", post(sso_cancel))
+        .route("/api/llm/sso/signout", post(sso_signout))
         .route("/api/restart", post(restart))
         .layer(middleware::from_fn_with_state(
             state.clone(),
@@ -925,22 +926,19 @@ async fn switch_model(s: &AppState, cfg: &crate::config::LlmConfig) -> Option<St
 }
 
 /// With Bedrock and an AWS access portal URL, the model uses the profile Gizmo keeps in
-/// `~/.aws/config` for its own sign-in. Returns whether that profile is in use.
-fn use_sso_profile(cfg: &mut Config) -> bool {
-    let on = cfg.llm.provider == "bedrock" && !cfg.llm.bedrock.sso_start_url.trim().is_empty();
-    if on {
-        cfg.llm.bedrock.aws_profile = crate::sso::NAME.into();
+/// `~/.aws/config` for its own sign-in; the profile it replaces is remembered. When a save
+/// clears the URL, that profile comes back. Returns whether Gizmo's profile is in use.
+fn use_sso_profile(new: &mut Config, cur: &Config) -> bool {
+    let has_url = |c: &Config| !c.llm.bedrock.sso_start_url.trim().is_empty();
+    let on = new.llm.provider == "bedrock" && has_url(new);
+    let b = &mut new.llm.bedrock;
+    if on && b.aws_profile != crate::sso::NAME {
+        b.previous_aws_profile = std::mem::replace(&mut b.aws_profile, crate::sso::NAME.into());
+    } else if !has_url(new) && has_url(cur) && new.llm.bedrock.aws_profile == crate::sso::NAME {
+        let b = &mut new.llm.bedrock;
+        b.aws_profile = std::mem::take(&mut b.previous_aws_profile);
     }
     on
-}
-
-/// The access portal's region: its own setting, or the Bedrock region when that is empty.
-fn sso_region(b: &crate::config::BedrockConfig) -> &str {
-    if b.sso_region.trim().is_empty() {
-        &b.region
-    } else {
-        &b.sso_region
-    }
 }
 
 /// One save at a time, so the file and the in-memory config can't disagree.
@@ -957,7 +955,7 @@ async fn put_settings(State(s): State<AppState>, Json(r): Json<SettingsReq>) -> 
         Ok(c) => c,
         Err(e) => return (StatusCode::BAD_REQUEST, Json(e)).into_response(),
     };
-    let sso_profile = use_sso_profile(&mut new);
+    let sso_profile = use_sso_profile(&mut new, &cur);
     if let Err(e) = new.validate_change(&cur, &s.info.policy) {
         return (StatusCode::BAD_REQUEST, Json(e)).into_response();
     }
@@ -967,7 +965,7 @@ async fn put_settings(State(s): State<AppState>, Json(r): Json<SettingsReq>) -> 
             crate::sso::write_profile(
                 &ctx.config_file,
                 &b.sso_start_url,
-                sso_region(&b),
+                &b.sso_region,
                 &b.sso_account_id,
                 &b.sso_role_name,
                 &b.region,
@@ -1076,7 +1074,19 @@ async fn sso_start(State(s): State<AppState>, Json(r): Json<SsoStartReq>) -> Res
         }
     };
     let start_url = or_saved(r.start_url, &saved.sso_start_url);
-    let region = or_saved(r.sso_region, sso_region(&saved));
+    let region = or_saved(r.sso_region, &saved.sso_region);
+    if start_url.trim().is_empty() {
+        return field_error(
+            "llm.bedrock.sso_start_url",
+            "Enter your AWS access portal URL first.",
+        );
+    }
+    if region.trim().is_empty() {
+        return field_error(
+            "llm.bedrock.sso_region",
+            "Enter the region of your AWS access portal, like us-east-1.",
+        );
+    }
     match crate::sso::start(&s.sso, &start_url, &region).await {
         Ok(pending) => {
             let url = pending.verify_url.clone();
@@ -1115,6 +1125,12 @@ async fn sso_accounts(State(s): State<AppState>) -> ApiResult {
 
 async fn sso_cancel(State(s): State<AppState>) -> ApiResult {
     crate::sso::cancel(&s.sso);
+    Ok(Json(json!(crate::sso::status(&s.sso).await)))
+}
+
+/// Forgets the AWS sign-in: deletes the cached token and stops a sign-in that is waiting.
+async fn sso_signout(State(s): State<AppState>) -> ApiResult {
+    crate::sso::sign_out(&s.sso).await.map_err(err)?;
     Ok(Json(json!(crate::sso::status(&s.sso).await)))
 }
 
@@ -1282,8 +1298,18 @@ mod tests {
 
         // A start URL while another provider is chosen: saved, but ~/.aws is left alone.
         let url = "https://example.awsapps.com/start";
+        // A start URL needs the access portal's region: 400 with the field, nothing saved.
+        let no_region = json!({ "llm": { "bedrock": { "sso_start_url": url } } });
+        let r = put_with_aws_home(&s, tmp.path(), no_region).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+        let body = axum::body::to_bytes(r.into_body(), 4096).await.unwrap();
+        let e: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(e["field"], "llm.bedrock.sso_region");
+        assert_eq!(current(&s).llm.bedrock.sso_start_url, "");
+
         let bedrock = json!({
             "region": "us-west-2",
+            "sso_region": "eu-west-1",
             "sso_start_url": url,
             "sso_account_id": "111111111111",
             "sso_role_name": "Developer",
@@ -1302,10 +1328,9 @@ mod tests {
         assert_eq!(back.llm.bedrock.sso_start_url, url);
         assert_eq!(current(&s).llm.bedrock.aws_profile, "gizmo");
         let written = std::fs::read_to_string(&aws_config).unwrap();
-        // No SSO region given: the access portal is in the Bedrock region.
         assert_eq!(
             written,
-            "[sso-session gizmo]\nsso_start_url = https://example.awsapps.com/start\nsso_region = us-west-2\nsso_registration_scopes = sso:account:access\n\n[profile gizmo]\nsso_session = gizmo\nsso_account_id = 111111111111\nsso_role_name = Developer\nregion = us-west-2\n"
+            "[sso-session gizmo]\nsso_start_url = https://example.awsapps.com/start\nsso_region = eu-west-1\nsso_registration_scopes = sso:account:access\n\n[profile gizmo]\nsso_session = gizmo\nsso_account_id = 111111111111\nsso_role_name = Developer\nregion = us-west-2\n"
         );
         assert!(s.assistant.llm().name().starts_with("bedrock:"));
 
@@ -1315,6 +1340,24 @@ mod tests {
         assert_eq!(r.status(), StatusCode::BAD_REQUEST);
         assert_eq!(std::fs::read_to_string(&aws_config).unwrap(), written);
         assert_eq!(current(&s).llm.bedrock.sso_role_name, "Developer");
+
+        // The profile Gizmo's replaced is remembered, and a later save doesn't forget it.
+        assert_eq!(current(&s).llm.bedrock.previous_aws_profile, "work");
+        let r = put_with_aws_home(&s, tmp.path(), json!({ "llm": { "max_tokens": 4001 } })).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(current(&s).llm.bedrock.aws_profile, "gizmo");
+        assert_eq!(current(&s).llm.bedrock.previous_aws_profile, "work");
+
+        // Clearing the start URL gives the earlier profile back, in memory and in the file.
+        // The sections in ~/.aws/config stay: they hold no secret and the AWS CLI can use them.
+        let clear = json!({ "llm": { "bedrock": { "sso_start_url": "" } } });
+        let r = put_with_aws_home(&s, tmp.path(), clear).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let back = Config::load_or_create(&tmp.path().join("config.toml")).unwrap();
+        assert_eq!(back.llm.bedrock.aws_profile, "work");
+        assert_eq!(back.llm.bedrock.previous_aws_profile, "");
+        assert_eq!(current(&s).llm.bedrock.aws_profile, "work");
+        assert_eq!(std::fs::read_to_string(&aws_config).unwrap(), written);
     }
 
     #[tokio::test]
@@ -1330,8 +1373,31 @@ mod tests {
         // No start URL saved or given: a field error, before anything is sent anywhere.
         let r = sso_start(State(s.clone()), Json(SsoStartReq::default())).await;
         assert_eq!(r.status(), StatusCode::BAD_REQUEST);
-        let Json(status) = sso_cancel(State(s)).await.unwrap();
+        let Json(status) = sso_cancel(State(s.clone())).await.unwrap();
         assert_eq!(status["state"], "signed_out");
+
+        // A saved start URL without a region names the region field.
+        s.config.lock().unwrap().llm.bedrock.sso_start_url =
+            "https://example.awsapps.com/start".into();
+        let r = sso_start(State(s.clone()), Json(SsoStartReq::default())).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+        let body = axum::body::to_bytes(r.into_body(), 4096).await.unwrap();
+        let e: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(e["field"], "llm.bedrock.sso_region");
+
+        // Signed in, then signed out through the route: the cached token is deleted.
+        let cache = crate::sso::cache_path(tmp.path());
+        let token = crate::sso::Token {
+            access_token: "unit-test-access-token".into(),
+            expires_at: "2099-01-01T00:00:00Z".into(),
+            ..Default::default()
+        };
+        crate::sso::write_token(&cache, &token).unwrap();
+        let Json(status) = sso_status(State(s.clone())).await.unwrap();
+        assert_eq!(status["state"], "signed_in");
+        let Json(status) = sso_signout(State(s.clone())).await.unwrap();
+        assert_eq!(status, json!({ "state": "signed_out", "renews": false }));
+        assert!(!cache.exists());
     }
 
     #[tokio::test]

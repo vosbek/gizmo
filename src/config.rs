@@ -274,11 +274,14 @@ pub struct BedrockConfig {
     /// https://my-company.awsapps.com/start. When set, Gizmo keeps `[profile gizmo]` and
     /// `[sso-session gizmo]` in ~/.aws/config and uses that profile.
     pub sso_start_url: String,
-    /// Region of the access portal. Empty = the same as `region`.
+    /// Region of the access portal (required with `sso_start_url`).
     pub sso_region: String,
     /// The account and role (permission set) to call Bedrock with, chosen after signing in.
     pub sso_account_id: String,
     pub sso_role_name: String,
+    /// What `aws_profile` was before Gizmo's sign-in took it over; put back when
+    /// `sso_start_url` is cleared.
+    pub previous_aws_profile: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -392,6 +395,7 @@ impl Default for BedrockConfig {
             sso_region: String::new(),
             sso_account_id: String::new(),
             sso_role_name: String::new(),
+            previous_aws_profile: String::new(),
         }
     }
 }
@@ -566,7 +570,19 @@ impl Config {
             }
         }
         if !b.sso_start_url.trim().is_empty() {
-            // With a start URL, `region` is written into ~/.aws/config too.
+            // With a start URL, both regions go into ~/.aws/config and neither has a default.
+            if b.sso_region.trim().is_empty() {
+                return Err(FieldError::new(
+                    "llm.bedrock.sso_region",
+                    "Enter the region of your AWS access portal, like us-east-1.",
+                ));
+            }
+            if b.region.trim().is_empty() {
+                return Err(FieldError::new(
+                    "llm.bedrock.region",
+                    "Enter the Bedrock region, like us-east-1.",
+                ));
+            }
             if let Err(e) = crate::sso::check_region(&b.region) {
                 return Err(FieldError::new("llm.bedrock.region", e));
             }
@@ -892,11 +908,7 @@ answer = 42
                 "llm.bedrock.sso_start_url",
             ),
             (
-                |c| {
-                    c.llm.bedrock.sso_start_url = "https://x.example/start
-[default]"
-                        .into()
-                },
+                |c| c.llm.bedrock.sso_start_url = "https://x.example/start\n[default]".into(),
                 "llm.bedrock.sso_start_url",
             ),
             (
@@ -908,19 +920,20 @@ answer = 42
                 "llm.bedrock.sso_account_id",
             ),
             (
-                |c| {
-                    c.llm.bedrock.sso_role_name = "Dev
-region = x"
-                        .into()
-                },
+                |c| c.llm.bedrock.sso_role_name = "Dev\nregion = x".into(),
                 "llm.bedrock.sso_role_name",
             ),
             (
-                |c| {
-                    c.llm.bedrock.region = "us-east-1
-x = y"
-                        .into()
-                },
+                |c| c.llm.bedrock.region = "us-east-1\nx = y".into(),
+                "llm.bedrock.region",
+            ),
+            // With a start URL, neither region may be empty.
+            (
+                |c| c.llm.bedrock.sso_region = " ".into(),
+                "llm.bedrock.sso_region",
+            ),
+            (
+                |c| c.llm.bedrock.region = String::new(),
                 "llm.bedrock.region",
             ),
         ] {
@@ -928,6 +941,11 @@ x = y"
             set(&mut bad);
             assert_eq!(bad.validate(&ok).unwrap_err().field, field);
         }
+        // Without a start URL the regions are not this check's business.
+        let mut none = Config::default();
+        none.llm.bedrock.sso_region = String::new();
+        none.llm.bedrock.region = String::new();
+        assert!(none.validate(&ok).is_ok());
     }
 
     #[test]

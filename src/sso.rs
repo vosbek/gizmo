@@ -23,6 +23,7 @@ const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 
 pub const EXPIRED: &str = "AWS sign-in expired — open Settings and sign in again.";
 pub const SIGNED_OUT: &str = "Not signed in to AWS — open Settings and sign in.";
+pub const UNREACHABLE: &str = "Couldn't reach AWS — check your connection.";
 const CODE_EXPIRED: &str = "The sign-in code ran out before it was approved. Start again.";
 
 /// After a refresh is refused, don't ask again for this long (Settings polls `status`).
@@ -36,6 +37,8 @@ pub struct Ctx {
     oidc_endpoint: Option<String>,
     portal_endpoint: Option<String>,
     flow: Mutex<Flow>,
+    /// One renewal at a time: a refresh token is good for one use.
+    refreshing: tokio::sync::Mutex<()>,
 }
 
 #[derive(Default)]
@@ -61,7 +64,8 @@ pub struct Pending {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Status {
-    /// "signed_out" | "pending" | "signed_in" | "expired"
+    /// "signed_out" | "pending" | "signed_in" | "expired" | "unreachable". "expired" is AWS
+    /// saying no (sign in again); "unreachable" is AWS not answering (the sign-in may be fine).
     pub state: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user_code: Option<String>,
@@ -73,7 +77,7 @@ pub struct Status {
     pub session_ends: Option<String>,
     /// The session renews itself (there is a refresh token).
     pub renews: bool,
-    /// Why the last sign-in didn't finish, if it didn't.
+    /// Why the last sign-in didn't finish, if it didn't; or, when "unreachable", that.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -179,6 +183,7 @@ impl Ctx {
             oidc_endpoint: None,
             portal_endpoint: None,
             flow: Mutex::new(Flow::default()),
+            refreshing: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -217,12 +222,16 @@ impl Ctx {
 
     // The clients are built directly, not through `aws_config::load_defaults`: none of these
     // calls is signed, so there is no reason to read the user's profiles or credentials.
-    fn oidc(&self, region: &str) -> aws_sdk_ssooidc::Client {
-        use aws_sdk_ssooidc::config::{BehaviorVersion, Region};
+    fn oidc(&self, region: &str, retry: bool) -> aws_sdk_ssooidc::Client {
+        use aws_sdk_ssooidc::config::{retry::RetryConfig, BehaviorVersion, Region};
         let mut b = aws_sdk_ssooidc::Config::builder()
             .behavior_version(BehaviorVersion::latest())
             .region(Region::new(region.to_string()))
             .timeout_config(timeouts());
+        if !retry {
+            // Renewing is asked for again soon enough (Settings polls); answer quickly instead.
+            b = b.retry_config(RetryConfig::disabled());
+        }
         if let Some(url) = &self.oidc_endpoint {
             b = b.endpoint_url(url);
         }
@@ -423,8 +432,11 @@ fn upsert_section(lines: &mut Vec<String>, name: &str, keys: &[(&str, &str)], eo
 fn write_whole(path: &Path, bytes: &[u8], private: bool) -> Result<()> {
     let dir = path.parent().context("no folder for the file")?;
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    // A name of its own for every write, so two writers never share a temp file.
+    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(format!(".gizmo-{}.tmp", std::process::id()));
+    name.push(format!(".gizmo-{}-{n}.tmp", std::process::id()));
     let tmp = dir.join(name);
     let written = (|| -> std::io::Result<()> {
         std::fs::write(&tmp, bytes)?;
@@ -529,18 +541,56 @@ fn read_token(path: &Path) -> Option<Token> {
     (!token.access_token.is_empty() && token.expires().is_some()).then_some(token)
 }
 
+/// Why an access token that ran out could not be renewed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Renew {
+    /// AWS said no, or there is nothing to renew with: the user has to sign in again.
+    Refused,
+    /// AWS didn't answer (offline, VPN, a timeout): the sign-in itself may be fine.
+    Unreachable,
+}
+
+impl Renew {
+    fn message(self) -> &'static str {
+        match self {
+            Renew::Refused => EXPIRED,
+            Renew::Unreachable => UNREACHABLE,
+        }
+    }
+}
+
+/// Whether a failed refresh is AWS turning the refresh token (or this client) down. Anything
+/// else (no connection, a timeout, a server error) says nothing about the sign-in.
+fn refused<E: ProvideErrorMetadata, R>(e: &SdkError<E, R>) -> bool {
+    matches!(e, SdkError::ServiceError(_))
+        && matches!(
+            e.code(),
+            Some("InvalidGrantException" | "UnauthorizedException" | "InvalidClientException")
+        )
+}
+
 /// Trades the refresh token for a new access token and caches it, as the SDK does on use.
-async fn refresh(ctx: &Ctx, token: &Token) -> Result<Token> {
+/// One at a time: whoever waited finds the token the first one cached and uses that.
+async fn refresh(ctx: &Ctx) -> std::result::Result<Token, Renew> {
+    let _one = ctx.refreshing.lock().await;
+    // Read again now that it is our turn: another request (or the SDK) may have renewed it,
+    // or the user may have signed out.
+    let Some(token) = read_token(&cache_path(&ctx.home)) else {
+        return Err(Renew::Refused);
+    };
+    if token.expires().is_some_and(|t| t > Utc::now()) {
+        return Ok(token);
+    }
     let refresh_token = token.refresh_token.as_deref().filter(|_| token.renews());
     let recently_refused = ctx
         .flow()
         .refresh_refused
         .is_some_and(|t| t.elapsed() < REFRESH_RETRY);
     let (Some(refresh_token), false) = (refresh_token, recently_refused) else {
-        bail!(EXPIRED);
+        return Err(Renew::Refused);
     };
     let sent = ctx
-        .oidc(&token.region)
+        .oidc(&token.region, false)
         .create_token()
         .grant_type("refresh_token")
         .client_id(&token.client_id)
@@ -548,21 +598,29 @@ async fn refresh(ctx: &Ctx, token: &Token) -> Result<Token> {
         .refresh_token(refresh_token)
         .send()
         .await;
-    let Some(out) = sent
-        .ok()
-        .filter(|out| out.access_token.as_deref().is_some_and(|t| !t.is_empty()))
-    else {
-        tracing::info!("AWS sign-in could not be renewed; the user has to sign in again");
-        ctx.flow().refresh_refused = Some(Instant::now());
-        bail!(EXPIRED);
+    let out = match sent {
+        Ok(out) if out.access_token.as_deref().is_some_and(|t| !t.is_empty()) => out,
+        Ok(_) => return Err(Renew::Unreachable),
+        Err(e) if refused(&e) => {
+            tracing::info!("AWS sign-in could not be renewed; the user has to sign in again");
+            ctx.flow().refresh_refused = Some(Instant::now());
+            return Err(Renew::Refused);
+        }
+        Err(_) => {
+            tracing::info!("AWS could not be reached to renew the sign-in");
+            return Err(Renew::Unreachable);
+        }
     };
     let renewed = Token {
         access_token: out.access_token.unwrap_or_default(),
         expires_at: rfc3339(Utc::now() + chrono::Duration::seconds(out.expires_in.max(0) as i64)),
         refresh_token: out.refresh_token.or_else(|| token.refresh_token.clone()),
-        ..token.clone()
+        ..token
     };
-    write_token(&cache_path(&ctx.home), &renewed)?;
+    if write_token(&cache_path(&ctx.home), &renewed).is_err() {
+        // Still good for this call; the next one renews again.
+        tracing::warn!("couldn't save the renewed AWS sign-in to the .aws folder");
+    }
     Ok(renewed)
 }
 
@@ -574,7 +632,7 @@ async fn usable_token(ctx: &Ctx) -> Result<Token> {
     if token.expires().is_some_and(|t| t > Utc::now()) {
         return Ok(token);
     }
-    refresh(ctx, &token).await
+    refresh(ctx).await.map_err(|why| anyhow!(why.message()))
 }
 
 // ---------------------------------------------------------------- sign-in
@@ -615,7 +673,7 @@ pub async fn start(ctx: &Arc<Ctx>, start_url: &str, sso_region: &str) -> Result<
     cancel(ctx);
 
     const WHAT: &str = "Couldn't start the AWS sign-in";
-    let client = ctx.oidc(sso_region);
+    let client = ctx.oidc(sso_region, true);
     let registered = client
         .register_client()
         .client_name(NAME)
@@ -699,11 +757,18 @@ impl Polling {
     /// Ends on approval, when the device code runs out, on a refusal, or when aborted by
     /// `cancel` or a newer `start`.
     async fn run(mut self) {
-        let outcome = self.wait_for_approval().await;
+        let approved = self.wait_for_approval().await;
+        // From the check that this sign-in is still the current one to the token being on
+        // disk, the lock is held: `cancel` and `sign_out` take the same lock, so neither can
+        // be followed by this token landing.
         let mut flow = self.ctx.flow();
         if flow.generation != self.generation {
             return;
         }
+        let outcome = approved.and_then(|token| {
+            write_token(&cache_path(&self.ctx.home), &token)
+                .map_err(|_| anyhow!("Couldn't save the AWS sign-in to your .aws folder."))
+        });
         flow.pending = None;
         flow.task = None;
         match outcome {
@@ -718,7 +783,8 @@ impl Polling {
         }
     }
 
-    async fn wait_for_approval(&mut self) -> Result<()> {
+    /// The token to cache, once the user has approved the sign-in.
+    async fn wait_for_approval(&mut self) -> Result<Token> {
         loop {
             tokio::time::sleep(Duration::from_secs(self.interval)).await;
             if Instant::now() >= self.deadline {
@@ -746,19 +812,14 @@ impl Polling {
             let Some(access_token) = out.access_token.filter(|t| !t.is_empty()) else {
                 bail!("AWS refused the sign-in. Start again.");
             };
-            if self.ctx.flow().generation != self.generation {
-                return Ok(());
-            }
-            let token = Token {
+            return Ok(Token {
                 access_token,
                 expires_at: rfc3339(
                     Utc::now() + chrono::Duration::seconds(out.expires_in.max(0) as i64),
                 ),
                 refresh_token: out.refresh_token,
                 ..self.registration.clone()
-            };
-            return write_token(&cache_path(&self.ctx.home), &token)
-                .map_err(|_| anyhow!("Couldn't save the AWS sign-in to your .aws folder."));
+            });
         }
     }
 }
@@ -774,8 +835,25 @@ pub fn cancel(ctx: &Ctx) {
     }
 }
 
-/// Where the sign-in stands. An access token that has run out is renewed here if it can be
-/// (so "expired" means the user really has to sign in again).
+/// Signs out of AWS as far as Gizmo is concerned: stops a sign-in that is waiting and deletes
+/// the cached token. `[profile gizmo]` and `[sso-session gizmo]` stay in `~/.aws/config`; they
+/// hold no secret and the AWS CLI can use them too.
+pub async fn sign_out(ctx: &Ctx) -> Result<()> {
+    cancel(ctx);
+    // After any renewal in flight, so it can't put the token back.
+    let _one = ctx.refreshing.lock().await;
+    let mut flow = ctx.flow();
+    flow.refresh_refused = None;
+    match std::fs::remove_file(cache_path(&ctx.home)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => bail!("Couldn't remove the AWS sign-in from your .aws folder."),
+    }
+}
+
+/// Where the sign-in stands. An access token that has run out is renewed here if it can be:
+/// "expired" means AWS refused (the user has to sign in again), "unreachable" means AWS could
+/// not be asked.
 pub async fn status(ctx: &Ctx) -> Status {
     let (pending, error) = {
         let flow = ctx.flow();
@@ -799,10 +877,15 @@ pub async fn status(ctx: &Ctx) -> Status {
         return status;
     };
     if token.expires().is_none_or(|t| t <= Utc::now()) {
-        match refresh(ctx, &token).await {
+        match refresh(ctx).await {
             Ok(renewed) => token = renewed,
-            Err(_) => {
+            Err(Renew::Refused) => {
                 status.state = "expired";
+                return status;
+            }
+            Err(Renew::Unreachable) => {
+                status.state = "unreachable";
+                status.error = Some(UNREACHABLE.to_string());
                 return status;
             }
         }
@@ -1369,6 +1452,106 @@ mod tests {
         assert_eq!(llm.chat("", "Back?").await.unwrap(), aws_mock::REPLY);
         assert!(cached(home).access_token.starts_with("mock-access-device-"));
         assert_eq!(mock.converse_calls().len(), 3);
+    }
+
+    fn expired_token_with_refresh(mock: &AwsMock) -> Token {
+        Token {
+            start_url: mock.start_url(),
+            refresh_token: Some("mock-refresh-1".into()),
+            client_id: "mock-client-id".into(),
+            client_secret: "mock-client-secret".into(),
+            ..token(-60, None)
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn offline_is_unreachable_not_expired() {
+        let mock = AwsMock::start(0).await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = Ctx::at(tmp.path()).with_endpoints(&mock.url(), &mock.url());
+        let path = cache_path(tmp.path());
+        write_token(&path, &expired_token_with_refresh(&mock)).unwrap();
+        let before = std::fs::read(&path).unwrap();
+
+        // AWS can't be reached: the sign-in is not "expired", and nothing is thrown away.
+        mock.stop().await;
+        let s = status(&ctx).await;
+        assert_eq!(s.state, "unreachable", "{s:?}");
+        assert_eq!(s.error.as_deref(), Some(UNREACHABLE));
+        assert_eq!(accounts_err(&ctx).await, UNREACHABLE);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+
+        // Back online: it renews at once, with no waiting period as after a refusal.
+        let again = AwsMock::start(mock.addr.port()).await.unwrap();
+        let s = status(&ctx).await;
+        assert_eq!(s.state, "signed_in", "{s:?}");
+        assert_eq!(s.error, None);
+        assert_eq!(again.refreshes(), 1);
+
+        // A refusal is still "expired", and is not asked again straight away.
+        again.set_refresh_fails(true);
+        expire_cached_token(tmp.path());
+        assert_eq!(status(&ctx).await.state, "expired");
+        again.set_refresh_fails(false);
+        assert_eq!(status(&ctx).await.state, "expired");
+        assert_eq!(again.refreshes(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_refreshes_ask_aws_once() {
+        let mock = AwsMock::start(0).await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = Ctx::at(tmp.path()).with_endpoints(&mock.url(), &mock.url());
+        write_token(&cache_path(tmp.path()), &expired_token_with_refresh(&mock)).unwrap();
+        let (a, b, c, listed) =
+            tokio::join!(status(&ctx), status(&ctx), status(&ctx), accounts(&ctx));
+        for s in [a, b, c] {
+            assert_eq!(s.state, "signed_in", "{s:?}");
+        }
+        assert_eq!(listed.unwrap().len(), 2);
+        assert_eq!(mock.refreshes(), 1, "the refresh token was used once");
+        assert!(cached(tmp.path())
+            .access_token
+            .starts_with("mock-access-refreshed-"));
+        // No temp files left next to the token.
+        let left: Vec<_> = std::fs::read_dir(cache_path(tmp.path()).parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left.len(), 1, "{left:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sign_out_deletes_the_token_and_cancels() {
+        let mock = AwsMock::start(0).await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = Arc::new(Ctx::at(tmp.path()).with_endpoints(&mock.url(), &mock.url()));
+        let path = cache_path(tmp.path());
+        write_token(&path, &token(3600, Some("mock-refresh-1"))).unwrap();
+        write_profile(
+            &ctx.config_file,
+            &mock.start_url(),
+            "us-east-1",
+            "",
+            "",
+            "us-east-1",
+        )
+        .unwrap();
+        let profile = std::fs::read(&ctx.config_file).unwrap();
+        // Signed in, and a new sign-in waiting for approval on top.
+        start(&ctx, &mock.start_url(), "us-east-1").await.unwrap();
+        assert_eq!(status(&ctx).await.state, "pending");
+
+        sign_out(&ctx).await.unwrap();
+        assert_eq!(status(&ctx).await.state, "signed_out");
+        assert!(!path.exists());
+        // The waiting sign-in is gone too: the mock would have approved it by now.
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        assert!(!path.exists());
+        assert_eq!(status(&ctx).await.state, "signed_out");
+        assert_eq!(std::fs::read(&ctx.config_file).unwrap(), profile);
+        // Signing out twice is fine.
+        sign_out(&ctx).await.unwrap();
     }
 
     async fn accounts_err(ctx: &Ctx) -> String {
