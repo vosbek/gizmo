@@ -3,6 +3,7 @@
 
 mod agent;
 mod assist;
+mod autostart;
 mod capture;
 mod code;
 mod config;
@@ -10,6 +11,7 @@ mod demo;
 mod extract;
 mod gitcap;
 mod llm;
+mod logfile;
 mod mcp;
 mod ocr;
 mod server;
@@ -26,15 +28,32 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "gizmo=info".into()),
-        )
-        .with_writer(std::io::stderr) // stdout belongs to MCP when running `gizmo mcp`
-        .init();
-
     let args: Vec<String> = std::env::args().collect();
+    // The background process (no subcommand) logs to a file; helpers (hooks, MCP, CLI) to
+    // stderr, which never reaches stdout (that belongs to MCP when running `gizmo mcp`).
+    let background = args.get(1).is_none_or(|a| a == "--open" || a == "--demo");
+    let filter = || {
+        tracing_subscriber::EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| "gizmo=info".into())
+    };
+    let log_dir = config::paths()
+        .ok()
+        .and_then(|p| p.db_file.parent().map(|d| d.join("logs")));
+    match log_dir
+        .filter(|_| background)
+        .and_then(|d| logfile::Rolling::open(&d, logfile::MAX_BYTES).ok())
+    {
+        Some(file) => tracing_subscriber::fmt()
+            .with_env_filter(filter())
+            .with_ansi(false)
+            .with_writer(std::sync::Mutex::new(file))
+            .init(),
+        None => tracing_subscriber::fmt()
+            .with_env_filter(filter())
+            .with_writer(std::io::stderr)
+            .init(),
+    }
+
     let cli = matches!(
         args.get(1).map(String::as_str),
         Some("hook" | "help" | "--help" | "-h" | "--paths" | "--install-autostart")
@@ -52,7 +71,9 @@ fn main() -> Result<()> {
         return Ok(());
     }
     if args.iter().any(|a| a == "--install-autostart") {
-        return install_autostart();
+        autostart::set(true)?;
+        println!("Gizmo will start when you sign in");
+        return Ok(());
     }
     // Subcommands that talk to an already-running Gizmo.
     match args.get(1).map(String::as_str) {
@@ -179,7 +200,17 @@ fn main() -> Result<()> {
         _ => {}
     }
 
-    let cfg = config::Config::load_or_create(&paths.config_file)?;
+    let mut cfg = config::Config::load_or_create(&paths.config_file)?;
+    let policy = config::Policy::load();
+    cfg.apply(&policy);
+    tracing::info!(
+        "Gizmo {} ({}) starting; ocr {}, team sharing {}, retention {} days",
+        env!("CARGO_PKG_VERSION"),
+        env!("GIZMO_COMMIT"),
+        cfg.capture.ocr,
+        cfg.team.share,
+        cfg.capture.retention_days
+    );
     let demo_mode = args.iter().any(|a| a == "--demo");
     let paused = Arc::new(AtomicBool::new(false));
     let store = if demo_mode {
@@ -201,6 +232,24 @@ fn main() -> Result<()> {
             Ok(n) => tracing::info!("threaded {n} earlier captures"),
             Err(e) => tracing::warn!("thread backfill failed: {e:#}"),
         });
+    }
+
+    if !demo_mode && cfg.capture.retention_days > 0 {
+        // Retention: a few deletes every six hours, on a plain thread that mostly sleeps.
+        let store = store.clone();
+        let keep_ms = cfg.capture.retention_days as i64 * 86_400_000;
+        std::thread::Builder::new()
+            .name("gizmo-retention".into())
+            .spawn(move || loop {
+                match store.prune(store::now_ms() - keep_ms) {
+                    Ok(p) if p.events > 0 => {
+                        tracing::info!("retention: forgot {} captures, {} nodes", p.events, p.nodes)
+                    }
+                    Ok(_) => {}
+                    Err(e) => tracing::warn!("retention failed: {e:#}"),
+                }
+                std::thread::sleep(std::time::Duration::from_secs(6 * 3600));
+            })?;
     }
 
     if !demo_mode {
@@ -252,6 +301,25 @@ fn main() -> Result<()> {
         port: cfg.port,
         index_kick,
         prompt_budget: cfg.code.prompt_budget_tokens,
+        info: Arc::new(server::Info {
+            version: env!("CARGO_PKG_VERSION"),
+            commit: env!("GIZMO_COMMIT"),
+            config_file: paths.config_file.display().to_string(),
+            db_file: paths.db_file.display().to_string(),
+            log_dir: paths
+                .db_file
+                .parent()
+                .map(|d| d.join("logs").display().to_string())
+                .unwrap_or_default(),
+            policy_file: config::Policy::path()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
+            policy,
+            ocr: cfg.capture.ocr,
+            team_share: cfg.team.share,
+            retention_days: cfg.capture.retention_days,
+            demo: demo_mode,
+        }),
     };
     let addr = SocketAddr::from(([127, 0, 0, 1], cfg.port));
     let url = format!("http://127.0.0.1:{}", cfg.port);
@@ -342,35 +410,3 @@ USAGE
   gizmo team-push [remote]   publish this branch's thread handover (what the pre-push hook runs)
   gizmo mcp                  MCP server over stdio for Claude Code:
                                claude mcp add gizmo -- <path-to>/gizmo.exe mcp";
-
-/// Start Gizmo at login (per-user Run key; no admin needed).
-fn install_autostart() -> Result<()> {
-    #[cfg(windows)]
-    {
-        let exe = std::env::current_exe()?;
-        let status = std::process::Command::new("reg")
-            .args([
-                "add",
-                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
-                "/v",
-                "Gizmo",
-                "/t",
-                "REG_SZ",
-                "/d",
-                &format!("\"{}\"", exe.display()),
-                "/f",
-            ])
-            .status()?;
-        println!(
-            "autostart {}",
-            if status.success() {
-                "installed"
-            } else {
-                "failed"
-            }
-        );
-    }
-    #[cfg(not(windows))]
-    println!("autostart is Windows-only; use launchd/systemd elsewhere");
-    Ok(())
-}

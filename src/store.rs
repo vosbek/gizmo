@@ -155,6 +155,12 @@ pub fn start_of_day_ms(ms: i64) -> i64 {
         .unwrap_or(0)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Pruned {
+    pub events: usize,
+    pub nodes: usize,
+}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         let conn = Connection::open(path)?;
@@ -229,6 +235,87 @@ impl Store {
             params![text, event_id],
         )?;
         Ok(())
+    }
+
+    pub fn setting(&self, key: &str) -> Result<Option<String>> {
+        self.with_conn(|c| {
+            Ok(
+                c.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+                    r.get(0)
+                })
+                .optional()?,
+            )
+        })
+    }
+
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
+        self.with_conn(|c| {
+            c.execute(
+                "INSERT INTO settings(key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![key, value],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Retention: forgets unpinned captures older than `before_ms`, the graph nodes only they
+    /// mentioned, threads left empty, and agent and pack logs from then. Pinned captures stay.
+    pub fn prune(&self, before_ms: i64) -> Result<Pruned> {
+        let p = self.with_conn(|c| {
+            let tx = c.transaction()?;
+            let events = tx.execute(
+                "DELETE FROM events WHERE ts < ?1 AND pinned = 0",
+                [before_ms],
+            )?;
+            let nodes = tx.execute(
+                "DELETE FROM nodes WHERE last_seen < ?1
+                   AND NOT EXISTS (SELECT 1 FROM event_nodes en WHERE en.node_id = nodes.id)",
+                [before_ms],
+            )?;
+            tx.execute(
+                "DELETE FROM threads WHERE last_active < ?1
+                   AND NOT EXISTS (SELECT 1 FROM event_threads et WHERE et.thread_id = threads.id)",
+                [before_ms],
+            )?;
+            tx.execute("DELETE FROM context_packs WHERE ts < ?1", [before_ms])?;
+            tx.execute("DELETE FROM agent_edits WHERE ts < ?1", [before_ms])?;
+            tx.execute("DELETE FROM agent_sessions WHERE started < ?1", [before_ms])?;
+            tx.commit()?;
+            Ok(Pruned { events, nodes })
+        })?;
+        if p.events > 0 {
+            self.compact(p.events > 500)?;
+        }
+        Ok(p)
+    }
+
+    /// "Delete my data": every capture, the graph, threads and agent logs. The code index
+    /// (rebuilt from the repos themselves) and settings stay.
+    pub fn delete_all_captures(&self) -> Result<()> {
+        self.with_conn(|c| {
+            c.execute_batch(
+                "BEGIN;
+                 DELETE FROM events; DELETE FROM nodes; DELETE FROM edges;
+                 DELETE FROM threads; DELETE FROM context_packs;
+                 DELETE FROM agent_edits; DELETE FROM agent_sessions;
+                 COMMIT;",
+            )?;
+            Ok(())
+        })?;
+        self.compact(true)
+    }
+
+    /// Drops deleted text from the search index and the WAL; with `vacuum`, from the file too.
+    fn compact(&self, vacuum: bool) -> Result<()> {
+        self.with_conn(|c| {
+            c.execute_batch("INSERT INTO events_fts(events_fts) VALUES ('optimize');")?;
+            if vacuum {
+                c.execute_batch("VACUUM;")?;
+            }
+            c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+            Ok(())
+        })
     }
 
     pub fn set_pinned(&self, event_id: i64, pinned: bool) -> Result<()> {
@@ -707,5 +794,84 @@ mod tests {
             fts_query("why is \"foo\" broken?"),
             "\"why\" OR \"is\" OR \"foo\" OR \"broken\""
         );
+    }
+
+    #[test]
+    fn prune_forgets_old_unpinned_captures_and_what_only_they_mentioned() {
+        let s = Store::open_in_memory().unwrap();
+        let old = s
+            .insert_event_at(1_000, "focus", "app", "old page", "secret plans", 0)
+            .unwrap();
+        s.link_event(old, &[crate::extract::Entity::new("page", "Old page")], 0.5)
+            .unwrap();
+        let kept = s
+            .insert_event_at(1_500, "note", "", "pinned note", "keep me", 0)
+            .unwrap();
+        s.set_pinned(kept, true).unwrap();
+        let new = s
+            .insert_event_at(9_000, "focus", "app", "new page", "", 0)
+            .unwrap();
+        s.link_event(new, &[crate::extract::Entity::new("page", "New page")], 0.5)
+            .unwrap();
+        s.with_conn(|c| {
+            c.execute(
+                "UPDATE nodes SET last_seen = 1000 WHERE key = 'old page'",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let p = s.prune(5_000).unwrap();
+        assert_eq!(
+            p,
+            Pruned {
+                events: 1,
+                nodes: 1
+            }
+        );
+        let ids: Vec<i64> = s
+            .with_conn(|c| {
+                let mut st = c.prepare("SELECT id FROM events ORDER BY id")?;
+                let v = st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+                Ok(v)
+            })
+            .unwrap();
+        assert_eq!(ids, vec![kept, new]);
+        assert!(
+            s.search("secret", 10).unwrap().is_empty(),
+            "gone from search too"
+        );
+        assert_eq!(
+            s.prune(5_000).unwrap(),
+            Pruned {
+                events: 0,
+                nodes: 0
+            }
+        );
+    }
+
+    #[test]
+    fn delete_all_captures_empties_everything_but_settings() {
+        let s = Store::open_in_memory().unwrap();
+        let e = s
+            .insert_event_at(1_000, "clipboard", "", "copied", "hello", 0)
+            .unwrap();
+        s.link_event(e, &[crate::extract::Entity::new("ticket", "ABC-1")], 0.5)
+            .unwrap();
+        s.set_setting("x", "1").unwrap();
+        s.delete_all_captures().unwrap();
+        let n: i64 = s
+            .with_conn(|c| {
+                Ok(c.query_row(
+                    "SELECT (SELECT COUNT(*) FROM events) + (SELECT COUNT(*) FROM nodes)",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(n, 0);
+        assert!(s.search("hello", 10).unwrap().is_empty());
+        assert_eq!(s.setting("x").unwrap().as_deref(), Some("1"));
     }
 }

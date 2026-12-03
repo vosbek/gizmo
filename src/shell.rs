@@ -141,12 +141,26 @@ pub fn run_window(url: String, data_dir: std::path::PathBuf) -> Result<()> {
         // The window lives in this closure; the process exits with it when it's closed.
         let _window = &open;
         *control_flow = ControlFlow::Wait;
-        if let Event::WindowEvent {
-            event: WindowEvent::CloseRequested,
-            ..
-        } = event
-        {
-            *control_flow = ControlFlow::Exit;
+        match event {
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => *control_flow = ControlFlow::Exit,
+            // In the background, let WebView2 drop caches and trim its working set.
+            #[cfg(windows)]
+            Event::WindowEvent {
+                event: WindowEvent::Focused(focused),
+                ..
+            } => {
+                use wry::{MemoryUsageLevel, WebViewExtWindows};
+                let level = if focused {
+                    MemoryUsageLevel::Normal
+                } else {
+                    MemoryUsageLevel::Low
+                };
+                let _ = open._webview.set_memory_usage_level(level);
+            }
+            _ => {}
         }
     })
 }
@@ -167,6 +181,15 @@ fn open_window(
     let builder = WebViewBuilder::new_with_web_context(&mut context)
         .with_url(url)
         .with_devtools(cfg!(debug_assertions));
+    // A local, mostly-text UI doesn't need a GPU process or more than one renderer.
+    // The first flag repeats wry's default (no mini menu, no SmartScreen on localhost).
+    #[cfg(windows)]
+    let builder = {
+        use wry::WebViewBuilderExtWindows;
+        builder.with_additional_browser_args(
+            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection              --disable-gpu --renderer-process-limit=1 --disable-background-networking",
+        )
+    };
 
     #[cfg(target_os = "linux")]
     let webview = {

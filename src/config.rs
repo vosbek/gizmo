@@ -15,6 +15,72 @@ pub struct Config {
     pub llm: LlmConfig,
     pub hotkeys: HotkeyConfig,
     pub code: CodeConfig,
+    pub team: TeamConfig,
+}
+
+/// Team threads (see team.rs).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TeamConfig {
+    /// Publish this machine's thread handovers when you push. Teammates' handovers are always
+    /// readable if your repo has them.
+    pub share: bool,
+}
+
+impl Default for TeamConfig {
+    fn default() -> Self {
+        Self { share: true }
+    }
+}
+
+/// Machine-wide rules an administrator sets in `%ProgramData%\Gizmo\policy.toml`. They win over
+/// each user's config.toml. A missing file allows everything.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Policy {
+    /// Screen text (OCR) may be captured.
+    pub allow_ocr: bool,
+    /// Thread handovers may be pushed to git remotes.
+    pub allow_team_share: bool,
+    /// Captures are kept at most this many days (0: no limit).
+    pub max_retention_days: u32,
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        Self {
+            allow_ocr: true,
+            allow_team_share: true,
+            max_retention_days: 0,
+        }
+    }
+}
+
+impl Policy {
+    pub fn path() -> Option<PathBuf> {
+        std::env::var_os("ProgramData").map(|d| PathBuf::from(d).join("Gizmo").join("policy.toml"))
+    }
+
+    /// The policy file, or the permissive default. An unreadable file denies OCR and sharing.
+    pub fn load() -> Self {
+        let Some(path) = Self::path() else {
+            return Self::default();
+        };
+        match std::fs::read_to_string(&path) {
+            Err(_) => Self::default(),
+            Ok(raw) => toml::from_str(&raw).unwrap_or_else(|e| {
+                tracing::warn!(
+                    "{}: {e}; OCR and team sharing off until it's fixed",
+                    path.display()
+                );
+                Self {
+                    allow_ocr: false,
+                    allow_team_share: false,
+                    max_retention_days: 0,
+                }
+            }),
+        }
+    }
 }
 
 /// Local code index. Repos are also discovered from agent hooks and git commits.
@@ -77,6 +143,8 @@ pub struct CaptureConfig {
     pub ocr: bool,
     /// Keep at most this many characters of OCR text per window.
     pub ocr_max_chars: usize,
+    /// Forget unpinned captures older than this many days (0: keep everything).
+    pub retention_days: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -168,6 +236,7 @@ impl Default for Config {
             llm: LlmConfig::default(),
             hotkeys: HotkeyConfig::default(),
             code: CodeConfig::default(),
+            team: TeamConfig::default(),
         }
     }
 }
@@ -182,6 +251,7 @@ impl Default for CaptureConfig {
             clipboard_max_chars: 20_000,
             ocr: true,
             ocr_max_chars: 8_000,
+            retention_days: 90,
         }
     }
 }
@@ -313,6 +383,16 @@ fn migrate_from_cairn(dirs: &ProjectDirs) {
 }
 
 impl Config {
+    /// What the administrator's policy leaves of this config.
+    pub fn apply(&mut self, policy: &Policy) {
+        self.capture.ocr &= policy.allow_ocr;
+        self.team.share &= policy.allow_team_share;
+        let max = policy.max_retention_days;
+        if max > 0 && (self.capture.retention_days == 0 || self.capture.retention_days > max) {
+            self.capture.retention_days = max;
+        }
+    }
+
     pub fn load_or_create(path: &Path) -> Result<Self> {
         if path.exists() {
             let raw = std::fs::read_to_string(path)?;
@@ -323,5 +403,44 @@ impl Config {
             tracing::info!("wrote default config to {}", path.display());
             Ok(cfg)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn policy_wins_over_user_config() {
+        let mut c = Config::default();
+        c.capture.retention_days = 0; // user keeps everything
+        c.apply(&Policy {
+            allow_ocr: false,
+            allow_team_share: false,
+            max_retention_days: 30,
+        });
+        assert!(!c.capture.ocr && !c.team.share);
+        assert_eq!(c.capture.retention_days, 30);
+
+        let mut c = Config::default();
+        c.capture.retention_days = 7;
+        c.apply(&Policy::default());
+        assert!(
+            c.capture.ocr && c.team.share,
+            "a missing policy allows everything"
+        );
+        assert_eq!(c.capture.retention_days, 7);
+    }
+
+    #[test]
+    fn policy_file_parses_partially() {
+        let p: Policy = toml::from_str("allow_ocr = false").unwrap();
+        assert_eq!(
+            p,
+            Policy {
+                allow_ocr: false,
+                ..Policy::default()
+            }
+        );
     }
 }

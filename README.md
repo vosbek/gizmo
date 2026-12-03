@@ -305,6 +305,22 @@ Conservative defaults, because this is a workstation monitor at an insurer:
 - **Code stays local.** The index stores symbol names, signatures and line ranges in the local
   SQLite file; code bodies are read from disk only when a pack is built, and only go to the agent
   you are already using in that repo.
+- **Retention**: unpinned captures older than `[capture] retention_days` (default 90; 0 keeps
+  everything) are deleted every six hours, then the search index and database file are compacted.
+  Help → Delete my data removes every capture, the graph, threads and agent logs at once.
+- **First-run notice** in the window says what's captured, kept and shared until it's dismissed.
+  Help (the `?` button, or F1) repeats it with instructions and a FAQ.
+- **Admin policy**: `%ProgramData%\Gizmo\policy.toml` wins over each user's config:
+
+  ```toml
+  allow_ocr = false          # no screen text, whatever config.toml says
+  allow_team_share = false   # no thread handovers pushed to remotes ([team] share)
+  max_retention_days = 30    # cap retention_days
+  ```
+
+  A file that doesn't parse turns OCR and sharing off until it's fixed.
+- **Logs**: the background process writes `%LOCALAPPDATA%\gizmo\data\logs\gizmo.log` (2 MB, one
+  rolled copy). Errors and paths only, never capture text. Help → Open log folder.
 
 Run clipboard capture past InfoSec before sharing Gizmo beyond yourself.
 

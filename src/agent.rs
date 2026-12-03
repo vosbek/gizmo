@@ -139,6 +139,21 @@ pub fn is_prompt(event: &str) -> bool {
         "userpromptsubmit" | "userpromptsubmitted"
     )
 }
+/// A prompt a person typed, worth recording: not a slash command, not a few characters, and
+/// not a message the agent's harness submits as a prompt (background task results, reminders).
+pub fn is_user_prompt(p: &str) -> bool {
+    const HARNESS: &[&str] = &[
+        "<task-notification",
+        "<system-reminder",
+        "<command-",
+        "<local-command",
+        "<bash-",
+        "Caveat: The messages below were generated",
+    ];
+    let p = p.trim();
+    p.chars().count() >= 12 && !p.starts_with('/') && !HARNESS.iter().any(|h| p.starts_with(h))
+}
+
 pub fn is_post_tool(event: &str) -> bool {
     event.eq_ignore_ascii_case("posttooluse")
 }
@@ -558,6 +573,19 @@ mod tests {
                 && is_prompt("UserPromptSubmit")
                 && is_start("sessionStart")
         );
+    }
+
+    #[test]
+    fn harness_messages_are_not_user_prompts() {
+        assert!(is_user_prompt("why does the retry loop spin on 503?"));
+        assert!(!is_user_prompt("ok thanks"));
+        assert!(!is_user_prompt("/clear the context please"));
+        assert!(!is_user_prompt(
+            "<task-notification> <task-id>a1</task-id> <status>completed</status>"
+        ));
+        assert!(!is_user_prompt(
+            "  <system-reminder>Plan mode is active</system-reminder>"
+        ));
     }
 
     #[test]

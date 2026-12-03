@@ -2,8 +2,8 @@
 // five pages. Pages are kept alive so a half-written paste or a settled graph
 // survives switching tabs. A page opened *with* something (a clip, a node, a
 // question) is re-keyed so it starts fresh with that seed.
-import { ApiError, postJson } from "#domain/Api"
-import { GetStatus } from "#queries/Gizmo"
+import { AboutTag, ApiError, postJson } from "#domain/Api"
+import { GetAbout, GetStatus } from "#queries/Gizmo"
 import { Command, Component, Head, UiSchema } from "@effect/ui"
 import { Switch, Tabs } from "@effect/ui-kit"
 import { Html, HtmlSubscription } from "@effect/ui/html"
@@ -12,6 +12,7 @@ import { AsyncResult } from "effect/reactivity"
 import { AskPage } from "./pages/AskPage.ts"
 import { ContextPage } from "./pages/ContextPage.ts"
 import { GraphPage } from "./pages/GraphPage.ts"
+import { HelpPage } from "./pages/HelpPage.ts"
 import { SearchPage } from "./pages/SearchPage.ts"
 import { ThreadsPage } from "./pages/ThreadsPage.ts"
 import { TodayPage } from "./pages/TodayPage.ts"
@@ -24,8 +25,15 @@ const TABS = [
   { value: "ask", label: "Ask", key: "4" },
   { value: "context", label: "Context", key: "5" },
   { value: "graph", label: "Graph", key: "6" },
-  { value: "search", label: "Search", key: "7" }
+  { value: "search", label: "Search", key: "7" },
+  { value: "help", label: "Help", key: "8" }
 ] as const
+
+// The page survives a reload (the window reloads when Gizmo restarts): it's kept in the URL hash.
+const initialTab = (): string => {
+  const hash = typeof location === "undefined" ? "" : location.hash.replace(/^#/, "")
+  return TABS.some((t) => t.value === hash) ? hash : "today"
+}
 
 const Seed = Schema.Struct({ n: Schema.Number, text: Schema.String })
 const NodeSeed = Schema.Struct({ n: Schema.Number, id: Schema.NullOr(Schema.Number) })
@@ -39,8 +47,28 @@ export const AppMessage = UiSchema.TaggedEnum({
   RequestedWorkbenchPage: { text: Schema.String },
   RequestedGraphPage: { id: Schema.Number },
   RequestedAskPage: { question: Schema.String },
-  RequestedSearchPage: { q: Schema.String }
+  RequestedSearchPage: { q: Schema.String },
+  ClickedHelp: {},
+  ClickedDismissNotice: {},
+  SucceededAckNotice: {}
 })
+
+const RememberTab = Command.make(
+  "RememberTab",
+  { args: { tab: Schema.String } },
+  ({ tab }) => Effect.sync(() => history.replaceState(null, "", `#${tab}`))
+)
+
+export class AckNotice extends Command.Service<AckNotice>()("gizmo/AckNotice", {
+  success: AppMessage,
+  invalidates: () => [AboutTag]
+}) {
+  static readonly layer = this.toLayer(() =>
+    postJson("/api/notice").pipe(
+      Effect.match({ onSuccess: () => AppMessage.SucceededAckNotice(), onFailure: () => AppMessage.SucceededAckNotice() })
+    )
+  )
+}
 
 export class SetPaused extends Command.Service<SetPaused>()("gizmo/SetPaused", {
   args: { paused: Schema.Boolean },
@@ -59,6 +87,7 @@ export class SetPaused extends Command.Service<SetPaused>()("gizmo/SetPaused", {
 
 const AppModel = Schema.Struct({
   tab: Schema.String,
+  noticeClosed: Schema.Boolean,
   // What the user last asked for, shown until the server confirms it.
   paused: Schema.NullOr(Schema.Boolean),
   work: Seed,
@@ -73,30 +102,42 @@ export const App = Html.component({
   name: "App",
   model: AppModel,
   message: AppMessage,
-  queries: { status: { query: GetStatus, args: () => ({}) } }
+  queries: {
+    status: { query: GetStatus, args: () => ({}) },
+    about: { query: GetAbout, args: () => ({}) }
+  }
 }).make({
   init: () => ({
-    tab: "today",
+    tab: initialTab(),
     paused: null,
+    noticeClosed: false,
     work: { n: 0, text: "" },
     ask: { n: 0, text: "" },
     search: { n: 0, text: "" },
     graph: { n: 0, id: null }
   }),
   update: {
-    SelectedTab: ($, { value }) => $.evolve({ tab: value }),
-    PressedShortcut: ($, { tab }) => $.evolve({ tab }),
+    SelectedTab: ($, { value }) => $.evolve({ tab: value }).run(RememberTab.make({ tab: value }).pipe(Command.asNoop)),
+    PressedShortcut: ($, { tab }) => $.evolve({ tab }).run(RememberTab.make({ tab }).pipe(Command.asNoop)),
+    ClickedHelp: ($) => $.evolve({ tab: "help" }).run(RememberTab.make({ tab: "help" }).pipe(Command.asNoop)),
+    ClickedDismissNotice: ($) => $.evolve({ noticeClosed: true }).run(AckNotice.make({})),
+    SucceededAckNotice: ($) => $.model,
     ToggledCapture: ($, { checked }) => $.evolve({ paused: !checked }).run(SetPaused.make({ paused: !checked })),
     CompletedSetPaused: ($) => $.model,
     FailedSetPaused: ($) => $.evolve({ paused: null }),
-    RequestedWorkbenchPage: ($, { text }) => $.evolve({ tab: "work", work: bump($.model.work, { text }) }),
-    RequestedGraphPage: ($, { id }) => $.evolve({ tab: "graph", graph: bump($.model.graph, { id }) }),
-    RequestedAskPage: ($, { question }) => $.evolve({ tab: "ask", ask: bump($.model.ask, { text: question }) }),
-    RequestedSearchPage: ($, { q }) => $.evolve({ tab: "search", search: bump($.model.search, { text: q }) })
+    RequestedWorkbenchPage: ($, { text }) =>
+      $.evolve({ tab: "work", work: bump($.model.work, { text }) }).run(RememberTab.make({ tab: "work" }).pipe(Command.asNoop)),
+    RequestedGraphPage: ($, { id }) =>
+      $.evolve({ tab: "graph", graph: bump($.model.graph, { id }) }).run(RememberTab.make({ tab: "graph" }).pipe(Command.asNoop)),
+    RequestedAskPage: ($, { question }) =>
+      $.evolve({ tab: "ask", ask: bump($.model.ask, { text: question }) }).run(RememberTab.make({ tab: "ask" }).pipe(Command.asNoop)),
+    RequestedSearchPage: ($, { q }) =>
+      $.evolve({ tab: "search", search: bump($.model.search, { text: q }) }).run(RememberTab.make({ tab: "search" }).pipe(Command.asNoop))
   },
   subscriptions: () => [
-    // Alt+1…7 jumps between pages from anywhere, including inside a text box.
+    // Alt+1…8 jumps between pages from anywhere, including inside a text box; F1 opens Help.
     HtmlSubscription.onDocument("keydown", ({ alt, key }) => {
+      if (key === "F1") return AppMessage.PressedShortcut({ tab: "help" })
       const tab = TABS.find((t) => t.key === key)
       return alt && tab !== undefined ? AppMessage.PressedShortcut({ tab: tab.value }) : undefined
     }, { preventDefault: true })
@@ -107,6 +148,8 @@ export const App = Html.component({
     const online = AsyncResult.isSuccess(status)
     const serverPaused = online ? status.value.paused : false
     const capturing = !(model.paused ?? serverPaused)
+    const about = h.queries.about
+    const showNotice = AsyncResult.isSuccess(about) && !about.value.notice_ack && !about.value.info.demo && !model.noticeClosed
     return h.div.class("shell").children(
       h.header.class("topbar").children(
         h.div.class("brand").children(
@@ -120,6 +163,9 @@ export const App = Html.component({
           online ? status.value.model : AsyncResult.isFailure(status) ? "offline" : "…"
         ),
         h.span.class("spacer"),
+        h.button.class("help-btn").attrs({ type: "button", title: "Help (F1)", "aria-label": "Help" })
+          .on("click", AppMessage.ClickedHelp())
+          .children("?"),
         Switch(h, {
           props: { checked: capturing },
           onToggle: ({ checked }) => AppMessage.ToggledCapture({ checked }),
@@ -152,6 +198,24 @@ export const App = Html.component({
               )
             ),
             h.main.class("main").children(
+              showNotice && h.aside.class("notice").attr("role", "note").children(
+                h.div.class("notice-text").children(
+                  h.strong("Welcome to Gizmo. "),
+                  "It keeps a private record of your working day on this computer: the window in front, what you copy",
+                  about.value.info.ocr ? " and the text on screen" : "",
+                  ". Everything is redacted before it's stored and ",
+                  about.value.info.retention_days > 0 ? `deleted after ${about.value.info.retention_days} days` : "kept until you delete it",
+                  ". A model is called only when you ask. ",
+                  about.value.info.team_share
+                    ? "When you push a branch, its thread (your agent prompts, files touched, commits) is shared with your team through the repo. "
+                    : "",
+                  "Pause any time with the switch above."
+                ),
+                h.div.class("toolbar").children(
+                  h.button.class("btn primary").attr("type", "button").on("click", AppMessage.ClickedDismissNotice()).children("Got it"),
+                  h.button.class("link").attr("type", "button").on("click", AppMessage.ClickedHelp()).children("Read more")
+                )
+              ),
               tabs.panel({ element: h.div, value: "today" })?.children(
                 h.keepAlive((s) =>
                   TodayPage(s, {
@@ -202,6 +266,9 @@ export const App = Html.component({
                     })
                 )
               ),
+              tabs.panel({ element: h.div, value: "help" })?.children(
+                h.keepAlive((s) => HelpPage(s, { key: "help" }))
+              ),
               tabs.panel({ element: h.div, value: "search" })?.children(
                 h.keepAlive(
                   ({ key, model }) => key === `search-${model.search.n}`,
@@ -221,4 +288,4 @@ export const App = Html.component({
       })
     )
   }
-}).pipe(Component.provide([GetStatus.layer, SetPaused.layer]))
+}).pipe(Component.provide([GetStatus.layer, GetAbout.layer, SetPaused.layer, AckNotice.layer]))

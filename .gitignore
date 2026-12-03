@@ -4,3 +4,4 @@ target/
 *.db-shm
 web/node_modules/
 web/dist/
+.playwright-mcp/

@@ -1,6 +1,8 @@
 // Every read the UI makes. Each is cached per args and refetched when a
 // Command invalidates EventsTag.
 import {
+  About,
+  AboutTag,
   ApiError,
   GizmoEvent,
   EventsTag,
@@ -134,4 +136,13 @@ export class GetThreadTeam extends Query.Service<GetThreadTeam>()("gizmo/GetThre
   static readonly layer = this.toLayer(({ id }) =>
     getJson<{ team: ReadonlyArray<Handover> }>(`/api/threads/${id}/team`)
   )
+}
+
+export class GetAbout extends Query.Service<GetAbout>()("gizmo/GetAbout", {
+  success: About,
+  error: ApiError,
+  staleTime: "30 seconds",
+  tags: [AboutTag]
+}) {
+  static readonly layer = this.toLayer(() => getJson<About>("/api/about"))
 }

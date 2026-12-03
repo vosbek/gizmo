@@ -167,3 +167,29 @@ export const postJson = <A>(path: string, body: unknown = {}): Effect.Effect<A, 
   request("POST", path, body) as Effect.Effect<A, ApiError>
 
 export const deleteJson = (path: string): Effect.Effect<unknown, ApiError> => request("DELETE", path)
+
+// What Help shows about this install (GET /api/about).
+export const About = Schema.Struct({
+  info: Schema.Struct({
+    version: Schema.String,
+    commit: Schema.String,
+    config_file: Schema.String,
+    db_file: Schema.String,
+    log_dir: Schema.String,
+    policy_file: Schema.String,
+    policy: Schema.Struct({
+      allow_ocr: Schema.Boolean,
+      allow_team_share: Schema.Boolean,
+      max_retention_days: Schema.Number
+    }),
+    ocr: Schema.Boolean,
+    team_share: Schema.Boolean,
+    retention_days: Schema.Number,
+    demo: Schema.Boolean
+  }),
+  autostart: Schema.Boolean,
+  notice_ack: Schema.Boolean,
+  model: Schema.String
+})
+export type About = typeof About.Type
+export const AboutTag = Query.Tag("about")

@@ -26,6 +26,23 @@ pub struct AppState {
     /// Wakes the indexer when a new repo is registered.
     pub index_kick: Arc<AtomicBool>,
     pub prompt_budget: usize,
+    pub info: Arc<Info>,
+}
+
+/// What Help shows about this install: version, where things are, what policy allows.
+#[derive(Debug, serde::Serialize)]
+pub struct Info {
+    pub version: &'static str,
+    pub commit: &'static str,
+    pub config_file: String,
+    pub db_file: String,
+    pub log_dir: String,
+    pub policy_file: String,
+    pub policy: crate::config::Policy,
+    pub ocr: bool,
+    pub team_share: bool,
+    pub retention_days: u32,
+    pub demo: bool,
 }
 
 pub fn router(state: AppState) -> Router {
@@ -61,6 +78,11 @@ pub fn router(state: AppState) -> Router {
         .route("/api/threads/{id}/merge", post(merge_thread))
         .route("/api/threads/{id}/team", get(thread_team))
         .route("/api/team/handover", post(team_handover))
+        .route("/api/about", get(about))
+        .route("/api/autostart", post(set_autostart))
+        .route("/api/notice", post(ack_notice))
+        .route("/api/logs/open", post(open_logs))
+        .route("/api/data/delete", post(delete_data))
         .route("/api/setup", get(setup_status))
         .route("/api/setup/install", post(setup_install))
         .route("/api/setup/remove", post(setup_remove))
@@ -283,7 +305,7 @@ async fn agent_event(
 
     let (task, budget) = if is_prompt(&ev.event) {
         let p = ev.prompt.trim();
-        if p.len() < 12 || p.starts_with('/') {
+        if !crate::agent::is_user_prompt(p) {
             return Ok(Json(json!({ "context": "" })));
         }
         let redacted = s.assistant.redactor.apply(p);
@@ -525,6 +547,75 @@ async fn merge_thread(
     Ok(Json(json!({ "ok": true })))
 }
 
+const NOTICE_KEY: &str = "notice.ack";
+
+async fn about(State(s): State<AppState>) -> ApiResult {
+    let store = s.store.clone();
+    let (autostart, ack) = tokio::task::spawn_blocking(move || {
+        (
+            crate::autostart::is_on(),
+            store.setting(NOTICE_KEY).ok().flatten().is_some(),
+        )
+    })
+    .await
+    .map_err(|e| err(e.into()))?;
+    Ok(Json(json!({
+        "info": *s.info,
+        "autostart": autostart,
+        "notice_ack": ack,
+        "model": s.assistant.llm.name(),
+    })))
+}
+
+#[derive(Deserialize)]
+struct OnOff {
+    on: bool,
+}
+async fn set_autostart(Json(o): Json<OnOff>) -> ApiResult {
+    tokio::task::spawn_blocking(move || crate::autostart::set(o.on))
+        .await
+        .map_err(|e| err(e.into()))?
+        .map_err(err)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn ack_notice(State(s): State<AppState>) -> ApiResult {
+    s.store
+        .set_setting(NOTICE_KEY, &store::now_ms().to_string())
+        .map_err(err)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// Opens the log folder in Explorer, so a user can attach the log to a bug report.
+async fn open_logs(State(s): State<AppState>) -> ApiResult {
+    let dir = s.info.log_dir.clone();
+    std::fs::create_dir_all(&dir).map_err(|e| err(e.into()))?;
+    #[cfg(windows)]
+    std::process::Command::new("explorer")
+        .arg(&dir)
+        .spawn()
+        .map_err(|e| err(e.into()))?;
+    Ok(Json(json!({ "dir": dir })))
+}
+
+#[derive(Deserialize)]
+struct DeleteReq {
+    confirm: String,
+}
+/// "Delete my data". The caller must send confirm = "delete".
+async fn delete_data(State(s): State<AppState>, Json(d): Json<DeleteReq>) -> ApiResult {
+    if d.confirm.trim().to_lowercase() != "delete" {
+        return Err((StatusCode::BAD_REQUEST, "Type delete to confirm.".into()));
+    }
+    let store = s.store.clone();
+    tokio::task::spawn_blocking(move || store.delete_all_captures())
+        .await
+        .map_err(|e| err(e.into()))?
+        .map_err(err)?;
+    tracing::info!("all captures deleted at the user's request");
+    Ok(Json(json!({ "ok": true })))
+}
+
 async fn setup_status(State(s): State<AppState>) -> ApiResult {
     let store = s.store.clone();
     let st = tokio::task::spawn_blocking(move || crate::setup::status(&store))
@@ -558,6 +649,9 @@ struct HandoverReq {
 }
 /// What the pre-push hook publishes for this branch (null when there's nothing to share).
 async fn team_handover(State(s): State<AppState>, Json(r): Json<HandoverReq>) -> ApiResult {
+    if !s.info.team_share {
+        return Ok(Json(serde_json::Value::Null)); // sharing is off ([team] share, or the admin's policy)
+    }
     let h = crate::team::build(&s.store, &r.repo, &r.branch, &r.author).map_err(err)?;
     Ok(Json(json!(h)))
 }

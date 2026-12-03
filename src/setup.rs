@@ -8,7 +8,6 @@
 //! Removal takes out only Gizmo's own entries: other hooks, settings and MCP servers stay.
 
 use anyhow::{Context, Result};
-use rusqlite::{params, OptionalExtension};
 use serde::Serialize;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -54,30 +53,11 @@ pub struct Status {
 // ---------------------------------------------------------------- settings
 
 pub fn auto_hooks(store: &Store) -> bool {
-    store
-        .with_conn(|c| {
-            Ok(c.query_row(
-                "SELECT value FROM settings WHERE key = ?1",
-                [AUTO_KEY],
-                |r| r.get::<_, String>(0),
-            )
-            .optional()?)
-        })
-        .ok()
-        .flatten()
-        .as_deref()
-        == Some("1")
+    store.setting(AUTO_KEY).ok().flatten().as_deref() == Some("1")
 }
 
 fn set_auto(store: &Store, on: bool) -> Result<()> {
-    store.with_conn(|c| {
-        c.execute(
-            "INSERT INTO settings(key, value) VALUES (?1, ?2)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            params![AUTO_KEY, if on { "1" } else { "0" }],
-        )?;
-        Ok(())
-    })
+    store.set_setting(AUTO_KEY, if on { "1" } else { "0" })
 }
 
 // ---------------------------------------------------------------- agents
