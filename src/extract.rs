@@ -185,13 +185,14 @@ fn strip_figma(t: &str) -> Option<&str> {
     strip_last(t, "Figma").or_else(|| strip_last(t, "FigJam"))
 }
 
+const TEAMS_NAV: &[&str] = &[
+    "activity", "chat", "teams", "calendar", "calls", "files", "apps", "meeting", "onedrive",
+    "search", "copilot",
+];
+
 /// "Chat | Ross Geller | Microsoft Teams", "Claims sync | Meeting | Microsoft Teams",
 /// "Meeting with Ross Geller | Microsoft Teams".
 fn teams_title(out: &mut Vec<Entity>, t: &str) {
-    const NAV: &[&str] = &[
-        "activity", "chat", "teams", "calendar", "calls", "files", "apps", "meeting", "onedrive",
-        "search", "copilot",
-    ];
     let mut parts: Vec<&str> = t.split('|').map(str::trim).collect();
     if parts
         .last()
@@ -210,10 +211,10 @@ fn teams_title(out: &mut Vec<Entity>, t: &str) {
         push_named(out, "meeting", first);
         push_person(out, who);
     } else if parts.len() >= 2 && parts[1..].iter().any(|p| p.eq_ignore_ascii_case("meeting")) {
-        if !NAV.contains(&lower.as_str()) {
+        if !TEAMS_NAV.contains(&lower.as_str()) {
             push_named(out, "meeting", first);
         }
-    } else if parts.len() >= 2 && !NAV.contains(&parts[1].to_lowercase().as_str()) {
+    } else if parts.len() >= 2 && !TEAMS_NAV.contains(&parts[1].to_lowercase().as_str()) {
         push_named(out, "conversation", parts[1]);
         if lower == "chat" {
             push_person(out, parts[1]);
@@ -237,39 +238,58 @@ fn push_person(out: &mut Vec<Entity>, name: &str) {
     }
 }
 
-/// "Subject - you@corp.com - Outlook". Folder views are not conversations.
+/// Outlook views that are not conversations.
+const OUTLOOK_FOLDERS: &[&str] = &[
+    "inbox",
+    "sent items",
+    "sent",
+    "drafts",
+    "deleted items",
+    "junk email",
+    "outbox",
+    "archive",
+    "calendar",
+    "mail",
+    "people",
+    "tasks",
+    "to do",
+    "focused",
+    "other",
+    "search results",
+    "outlook",
+    "outlook (new)",
+    "reminders",
+];
+
+/// A Teams or Outlook view (Calendar, Inbox, ...) rather than something worked on. The old
+/// extractor recorded these as conversations; the migration drops them.
+pub fn is_navigation(key: &str) -> bool {
+    let k = key.trim().to_lowercase();
+    TEAMS_NAV.contains(&k.as_str()) || OUTLOOK_FOLDERS.contains(&k.as_str())
+}
+
+/// "Subject - you@corp.com - Outlook", or classic Outlook's "Subject - Message (HTML)".
+/// Folder views are not conversations.
 fn outlook_title(out: &mut Vec<Entity>, t: &str) {
-    const FOLDERS: &[&str] = &[
-        "inbox",
-        "sent items",
-        "sent",
-        "drafts",
-        "deleted items",
-        "junk email",
-        "outbox",
-        "archive",
-        "calendar",
-        "mail",
-        "people",
-        "tasks",
-        "to do",
-        "focused",
-        "other",
-        "search results",
-        "outlook",
-        "outlook (new)",
-        "reminders",
-    ];
-    let Some(mut rest) = strip_last(t, "Outlook").or_else(|| strip_last(t, "Outlook (new)")) else {
-        return;
+    let subject = match strip_last(t, "Outlook").or_else(|| strip_last(t, "Outlook (new)")) {
+        Some(mut rest) => {
+            // The account, when the title carries one.
+            let parts = segments(rest);
+            if let Some(last) = parts.last().filter(|p| parts.len() > 1 && p.contains('@')) {
+                rest = strip_last(rest, last).unwrap_or(rest);
+            }
+            rest
+        }
+        // A message window: the subject is what comes before the window type.
+        None => match segments(t).as_slice() {
+            [first, _, ..] => first,
+            _ => return,
+        },
     };
-    // The account, when the title carries one.
-    let parts = segments(rest);
-    if let Some(last) = parts.last().filter(|p| parts.len() > 1 && p.contains('@')) {
-        rest = strip_last(rest, last).unwrap_or(rest);
-    }
-    if !FOLDERS.contains(&rest.trim().to_lowercase().as_str()) {
-        push_named(out, "conversation", rest);
+    // "Inbox - Matt Smith": a folder, then the account by display name.
+    let folder = |s: &str| OUTLOOK_FOLDERS.contains(&s.trim().to_lowercase().as_str());
+    if !folder(subject) && !segments(subject).first().is_some_and(|f| folder(f)) {
+        push_named(out, "conversation", subject);
     }
 }
 
@@ -564,6 +584,22 @@ mod tests {
         );
         assert!(work_entities("Outlook", "Inbox - matt@corp.com - Outlook").is_empty());
         assert!(work_entities("Notepad", "").is_empty());
+    }
+
+    #[test]
+    fn outlook_folders_and_message_windows() {
+        let k = |t| keys(&work_entities("Outlook", t));
+        // A folder view is not a conversation, whether the account shows as an address or a name.
+        assert!(k("Inbox - Matt Smith - Outlook").is_empty());
+        assert!(k("Mail - Matt Smith - Outlook").is_empty());
+        assert!(k("Inbox - matt@corp.com - Outlook").is_empty());
+        // Classic Outlook's message window has no "Outlook" in its title.
+        assert_eq!(
+            k("RE: Q3 pricing - Message (HTML)"),
+            ["conversation:re: q3 pricing"]
+        );
+        assert!(k("Inbox").is_empty());
+        assert!(k("").is_empty());
     }
 
     #[test]

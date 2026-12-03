@@ -266,9 +266,14 @@ fn reshape_nodes(c: &Connection) -> Result<Reshaped> {
                 .collect::<Result<_, _>>()?;
             v
         };
+        // A title no parser reads keeps what it had, except views the old extractor took
+        // for conversations (Calendar, Inbox).
         let stale: Vec<i64> = linked
             .iter()
-            .filter(|(_, k, key)| !new.iter().any(|e| &e.kind == k && &e.key == key))
+            .filter(|(_, k, key)| match new.is_empty() {
+                true => k == "conversation" && crate::extract::is_navigation(key),
+                false => !new.iter().any(|e| &e.kind == k && &e.key == key),
+            })
             .map(|l| l.0)
             .collect();
         let mut changed = !stale.is_empty();
@@ -1089,6 +1094,41 @@ Files:",
         s.with_conn(|c| migrate(c)).unwrap();
         s.delete_all_captures().unwrap();
         assert!(s.commit_by_prefix("cb1d17c").unwrap().is_none());
+    }
+
+    #[test]
+    fn migration_keeps_conversations_the_parser_cannot_read() {
+        let s = Store::open_in_memory().unwrap();
+        // An app whose titles no parser knows, with a conversation link from the old extractor.
+        let odd = s
+            .insert_event_at(1_000, "focus", "Mailbird", "Budget review", "", 0)
+            .unwrap();
+        s.link_event(odd, &[Entity::new("thread", "Budget review")], 0.0)
+            .unwrap();
+        // A navigation view the old extractor took for a conversation.
+        let nav = s
+            .insert_event_at(2_000, "focus", "Mailbird", "Calendar", "", 0)
+            .unwrap();
+        s.link_event(nav, &[Entity::new("thread", "Calendar")], 0.0)
+            .unwrap();
+        s.with_conn(|c| {
+            c.execute_batch("PRAGMA user_version = 0")?;
+            migrate(c)
+        })
+        .unwrap();
+        let kinds = |e: i64| -> Vec<String> {
+            s.with_conn(|c| {
+                let mut st = c.prepare(
+                    "SELECT n.kind || ':' || n.key FROM event_nodes en
+                     JOIN nodes n ON n.id = en.node_id WHERE en.event_id = ?1",
+                )?;
+                let v = st.query_map([e], |r| r.get(0))?.collect::<Result<_, _>>()?;
+                Ok(v)
+            })
+            .unwrap()
+        };
+        assert_eq!(kinds(odd), ["conversation:budget review"]);
+        assert!(kinds(nav).is_empty());
     }
 
     #[test]

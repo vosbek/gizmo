@@ -396,7 +396,7 @@ Gizmo runs all day, so the background process does as little as it can:
 │  redact → extract → graph          ├─ UI (Effect UI, embedded)     │
 │                │                   ├─ JSON API                     │
 │                ▼                   └─ LLM: Bedrock · local · candle│
-│   SQLite (WAL): events · nodes · edges · FTS5 · embeddings         │
+│   SQLite (WAL): events · nodes · commits · FTS5 · embeddings       │
 │ main thread: tray + global hotkeys (tao event loop)                │
 └────────────────────────────────────────────────────────────────────┘
   gizmo window        the UI: a native window (WebView2 via wry), its own

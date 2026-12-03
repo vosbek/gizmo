@@ -293,8 +293,15 @@ pub fn related(
         };
         // Facts from the code index carry no time; they keep the order their query gave.
         rows.sort_by_key(|r| std::cmp::Reverse(r.last));
-        rows.truncate(limit_per_rel);
-        out.extend(rows);
+        // The cap is per direction, so a symbol's callees can't push out its callers.
+        for outgoing in [true, false] {
+            out.extend(
+                rows.iter()
+                    .filter(|r| r.outgoing == outgoing)
+                    .take(limit_per_rel)
+                    .cloned(),
+            );
+        }
     }
     Ok(out)
 }
@@ -1942,6 +1949,15 @@ mod tests {
         assert!(resolve(&s, "no such thing").unwrap().is_empty());
         assert!(resolve(&s, "%").unwrap().is_empty());
         assert!(resolve(&s, "  ").unwrap().is_empty());
+    }
+
+    #[test]
+    fn callers_survive_a_limit_the_callees_fill() {
+        let w = code_world();
+        let check = node(&w.s, "symbol", "svc/src/filter.java#filter.check");
+        let rows = related(&w.s, &check, &[Rel::Calls], 1).unwrap();
+        let dirs: Vec<bool> = rows.iter().map(|r| r.outgoing).collect();
+        assert_eq!(dirs, [true, false], "{rows:?}");
     }
 
     #[test]
