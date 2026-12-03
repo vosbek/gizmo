@@ -1,8 +1,8 @@
 // Graph: a list inspector over typed relations. Pick a subject (a thread, ticket, file, document,
 // person, commit) and read what it is related to, by relation, with the captures that prove it.
-import { NodeRef, Related, SubjectArgs } from "#domain/Api"
+import { GraphMap, NodeRef, Related, SubjectArgs } from "#domain/Api"
 import { KIND_LABEL, clip, clock, minutes, shortDate } from "#domain/format"
-import { GetRelated, GetThreadEvents, GetThreads, SearchCaptures } from "#queries/Gizmo"
+import { GetGraphMap, GetRelated, GetThreadEvents, GetThreads, SearchCaptures } from "#queries/Gizmo"
 import { ErrorNote } from "#components/Views"
 import { ArtSlot } from "../art/Art.ts"
 import { Component, UiSchema } from "@effect/ui"
@@ -21,6 +21,22 @@ const SECTIONS: ReadonlyArray<readonly [string, ReadonlyArray<string>]> = [
   ["Mentions", ["mentions", "copied_from"]]
 ]
 
+// The transit map, drawn by <gizmo-transit> (src/graph/Transit.ts, registered in main.ts).
+const TransitMap = Html.customElement({
+  tag: "gizmo-transit",
+  properties: { map: GraphMap },
+  events: { picked: NodeRef }
+})
+
+// The same map as five columns: why, work, the subject, code, outcome (src/graph/Lineage.ts).
+const LineageMap = Html.customElement({
+  tag: "gizmo-lineage",
+  properties: { map: GraphMap },
+  events: { picked: NodeRef }
+})
+
+const GraphView = Schema.Literals(["map", "lineage", "list"])
+
 const TRAIL = 5
 const NO_SUBJECT: SubjectArgs = { node: null, thread: null, commit: null, name: null }
 
@@ -38,7 +54,9 @@ export const GraphPageMessage = UiSchema.TaggedEnum({
   ClickedEvidence: { event: Schema.Number },
   ClickedBack: {},
   ClickedCrumb: { index: Schema.Number },
-  ClickedAskAbout: { label: Schema.String }
+  ClickedAskAbout: { label: Schema.String },
+  ClickedView: { view: GraphView },
+  PickedStation: { node: NodeRef }
 })
 
 export const GraphPageEvents = UiSchema.TaggedEnum({
@@ -50,7 +68,8 @@ const GraphPageModel = Schema.Struct({
   // null: nothing picked yet, so the most recently active thread is shown.
   subject: Schema.NullOr(SubjectArgs),
   trail: Schema.Array(Crumb),
-  find: Schema.String
+  find: Schema.String,
+  view: GraphView
 })
 type GraphPageModel = typeof GraphPageModel.Type
 
@@ -87,6 +106,16 @@ export const GraphPage = Html.component({
         return recent === undefined ? undefined : { ...NO_SUBJECT, thread: recent.id }
       }
     },
+    map: {
+      query: GetGraphMap,
+      args: ({ model, queries }) => {
+        if (model.view === "list") return undefined
+        if (model.subject !== null) return model.subject
+        const threads = queries.threads
+        const recent = AsyncResult.isSuccess(threads) ? threads.value[0] : undefined
+        return recent === undefined ? undefined : { ...NO_SUBJECT, thread: recent.id }
+      }
+    },
     lineage: {
       query: GetThreadEvents,
       args: ({ queries }) => {
@@ -109,7 +138,8 @@ export const GraphPage = Html.component({
       ? { ...NO_SUBJECT, thread: $.props.initialThread }
       : null,
     trail: [],
-    find: ""
+    find: "",
+    view: "map"
   }),
   update: {
     ChangedFind: ($, { value }) => $.evolve({ find: value }),
@@ -129,6 +159,13 @@ export const GraphPage = Html.component({
       const crumb = $.model.trail[index]
       return crumb === undefined ? $.model : $.evolve({ subject: crumb.subject, trail: $.model.trail.slice(0, index) })
     },
+    ClickedView: ($, { view }) => $.evolve({ view }),
+    PickedStation: ($, { node }) => {
+      const target = targetOf(node)
+      if (target !== null) return $.evolve({ subject: target, trail: leaving($) })
+      const capture = node.kind === "capture" ? eventOf(node.key) : null
+      return capture === null ? $.model : $.emit(GraphPageEvents.RequestedSearch({ q: `#${capture}` }))
+    },
     ClickedAskAbout: ($, { label }) =>
       $.emit(
         GraphPageEvents.RequestedAsk({
@@ -138,6 +175,7 @@ export const GraphPage = Html.component({
   },
   view: (h, model) => {
     const related = h.queries.related
+    const map = h.queries.map
     const lineage = h.queries.lineage
     const matches = h.queries.matches
     const threads = h.queries.threads
@@ -267,10 +305,27 @@ export const GraphPage = Html.component({
               GraphPageMessage.ClickedAskAbout({ label: related.value.subject.label })
             ).children("Ask Gizmo about this")
           ),
+          h.div.class("graph-modes").attr("role", "group").attr("aria-label", "How to show it").children(
+            (["map", "lineage", "list"] as const).map((v) =>
+              h.button.key(v).attr("type", "button").attr("aria-pressed", model.view === v ? "true" : "false")
+                .on("click", GraphPageMessage.ClickedView({ view: v }))
+                .children(v === "map" ? "Map" : v === "lineage" ? "Lineage" : "List")
+            )
+          ),
           related.value.related.length === 0 &&
             h.p.class("muted").children("No relations recorded for this yet."),
-          SECTIONS.map(([title, rels]) => Section(title, rels, related.value.related)),
-          related.value.subject.kind === "thread" && AsyncResult.isSuccess(lineage) && lineage.value.events.length > 0 &&
+          model.view !== "list" && related.value.related.length > 0 && AsyncResult.isFailure(map) &&
+            ErrorNote(h, "Couldn't draw the map. The list has everything."),
+          model.view === "map" && related.value.related.length > 0 && AsyncResult.isSuccess(map) &&
+            TransitMap(h)
+              .map(map.value)
+              .on("picked", (node) => GraphPageMessage.PickedStation({ node })),
+          model.view === "lineage" && related.value.related.length > 0 && AsyncResult.isSuccess(map) &&
+            LineageMap(h)
+              .map(map.value)
+              .on("picked", (node) => GraphPageMessage.PickedStation({ node })),
+          model.view === "list" && SECTIONS.map(([title, rels]) => Section(title, rels, related.value.related)),
+          model.view === "list" && related.value.subject.kind === "thread" && AsyncResult.isSuccess(lineage) && lineage.value.events.length > 0 &&
             h.section.class("block rel-section").children(
               h.div.class("block-head").children(
                 h.h2("History"),
@@ -294,7 +349,7 @@ export const GraphPage = Html.component({
         )
     )
   }
-}).pipe(Component.provide([GetRelated.layer, GetThreads.layer, GetThreadEvents.layer, SearchCaptures.layer]))
+}).pipe(Component.provide([GetRelated.layer, GetGraphMap.layer, GetThreads.layer, GetThreadEvents.layer, SearchCaptures.layer]))
 
 // The trail after leaving the subject on screen: it joins the last few you came from.
 function leaving($: {

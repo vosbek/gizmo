@@ -171,7 +171,7 @@ pub struct Related {
 }
 
 /// One `/api/related` request: exactly one of `node`, `thread`, `commit` or `name`.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Clone, Deserialize)]
 pub struct Lookup {
     pub node: Option<i64>,
     pub thread: Option<i64>,
@@ -1392,6 +1392,250 @@ fn on_thread(filter: &str) -> String {
     )
 }
 
+/// A two-hop neighbourhood for drawing: the subject, what it's related to, and what those are
+/// related to. Captures are evidence, not places: they are listed in `captures` and never become
+/// nodes, except a commit capture, which is drawn as the commit it records.
+#[derive(Debug, Serialize)]
+pub struct Map {
+    /// `id` of the subject's node.
+    pub start: String,
+    pub nodes: Vec<MapNode>,
+    pub edges: Vec<MapEdge>,
+    /// Evidence captures by id ("34" for "#34").
+    pub captures: std::collections::BTreeMap<String, MapCapture>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MapNode {
+    /// "kind:id" (or "kind:key" when there is no row id).
+    pub id: String,
+    pub kind: String,
+    pub label: String,
+    /// What to look up to make this node the subject.
+    #[serde(rename = "ref")]
+    pub at: NodeRef,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MapEdge {
+    pub from: String,
+    pub to: String,
+    pub rel: Rel,
+    /// `rel` read from `from`'s side.
+    pub heading: &'static str,
+    pub count: i64,
+    pub last: i64,
+    pub evidence: Vec<String>,
+    pub derived: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MapCapture {
+    pub id: i64,
+    pub ts: i64,
+    pub kind: String,
+    pub app: String,
+    pub title: String,
+}
+
+/// Neighbours of the subject looked up again for the second hop.
+const MAP_FRONTIER: usize = 16;
+/// Rows per relation on the first hop and on each second-hop lookup.
+const MAP_FIRST: usize = 12;
+const MAP_SECOND: usize = 6;
+/// Evidence captures resolved for one map.
+const MAP_CAPTURES: usize = 200;
+
+/// The map around a subject; None when the lookup matches nothing. `max_nodes` caps the nodes.
+pub fn map(store: &Store, q: &Lookup, max_nodes: usize) -> Result<Option<Map>> {
+    let first = Lookup {
+        limit: Some(MAP_FIRST),
+        rels: None,
+        ..q.clone()
+    };
+    let Some(answer) = lookup(store, &first)? else {
+        return Ok(None);
+    };
+    let mut m = MapBuilder {
+        store,
+        nodes: Vec::new(),
+        index: HashMap::new(),
+        edges: Vec::new(),
+        seen: std::collections::HashSet::new(),
+        max_nodes: max_nodes.max(1),
+    };
+    let start = m
+        .node(&answer.subject)?
+        .expect("a subject is never a plain capture");
+    let mut frontier: Vec<(i64, NodeRef)> = Vec::new();
+    for r in &answer.related {
+        if let Some(id) = m.edge(&start, r)? {
+            if id != start && !frontier.iter().any(|(_, n)| map_id(n) == id) {
+                frontier.push((r.count, r.node.clone()));
+            }
+        }
+    }
+    frontier.sort_by_key(|a| std::cmp::Reverse(a.0));
+    for (_, n) in frontier.into_iter().take(MAP_FRONTIER) {
+        let Some(next) = subject_lookup(&n) else {
+            continue;
+        };
+        let Some(a) = lookup(store, &next)? else {
+            continue;
+        };
+        let me = map_id(&n);
+        for r in &a.related {
+            m.edge(&me, r)?;
+        }
+    }
+    let mut captures = std::collections::BTreeMap::new();
+    for e in &m.edges {
+        for ev in &e.evidence {
+            if captures.len() >= MAP_CAPTURES {
+                break;
+            }
+            let Some(id) = ev.strip_prefix('#').and_then(|n| n.parse::<i64>().ok()) else {
+                continue;
+            };
+            if captures.contains_key(&id.to_string()) {
+                continue;
+            }
+            if let Some(ev) = store.get_event(id)? {
+                captures.insert(
+                    id.to_string(),
+                    MapCapture {
+                        id,
+                        ts: ev.ts,
+                        kind: ev.kind,
+                        app: ev.app,
+                        title: ev.title.chars().take(160).collect(),
+                    },
+                );
+            }
+        }
+    }
+    Ok(Some(Map {
+        start,
+        nodes: m.nodes,
+        edges: m.edges,
+        captures,
+    }))
+}
+
+fn map_id(n: &NodeRef) -> String {
+    match n.id {
+        Some(id) if n.kind != "capture" => format!("{}:{id}", n.kind),
+        _ => format!("{}:{}", n.kind, n.key),
+    }
+}
+
+/// The lookup that makes `n` the subject, for kinds that can be one.
+fn subject_lookup(n: &NodeRef) -> Option<Lookup> {
+    let base = Lookup {
+        node: None,
+        thread: None,
+        commit: None,
+        name: None,
+        rels: None,
+        limit: Some(MAP_SECOND),
+    };
+    match (n.kind.as_str(), n.id) {
+        ("thread", Some(id)) => Some(Lookup {
+            thread: Some(id),
+            ..base
+        }),
+        ("commit", _) => Some(Lookup {
+            commit: Some(n.key.clone()),
+            ..base
+        }),
+        ("capture", _) => None,
+        (_, Some(id)) => Some(Lookup {
+            node: Some(id),
+            ..base
+        }),
+        _ => None,
+    }
+}
+
+struct MapBuilder<'a> {
+    store: &'a Store,
+    nodes: Vec<MapNode>,
+    index: HashMap<String, usize>,
+    edges: Vec<MapEdge>,
+    seen: std::collections::HashSet<(String, String, Rel)>,
+    max_nodes: usize,
+}
+
+impl MapBuilder<'_> {
+    /// Adds `n` if there is room; its id, or None for a capture that isn't a commit (evidence,
+    /// not a place) or when the map is full.
+    fn node(&mut self, original: &NodeRef) -> Result<Option<String>> {
+        let mut n = original.clone();
+        if n.kind == "capture" {
+            let id = n.key.trim_start_matches('#').parse::<i64>().ok();
+            let is_commit = match id {
+                Some(id) => self
+                    .store
+                    .get_event(id)?
+                    .is_some_and(|e| e.kind == "commit"),
+                None => false,
+            };
+            if !is_commit {
+                return Ok(None);
+            }
+            n.kind = "commit".into();
+            n.label = n
+                .label
+                .split_once(": ")
+                .map_or(n.label.clone(), |(_, t)| t.to_string());
+        }
+        let id = map_id(&n);
+        if self.index.contains_key(&id) {
+            return Ok(Some(id));
+        }
+        if self.nodes.len() >= self.max_nodes {
+            return Ok(None);
+        }
+        self.index.insert(id.clone(), self.nodes.len());
+        self.nodes.push(MapNode {
+            id: id.clone(),
+            kind: n.kind.clone(),
+            label: n.label.clone(),
+            // A commit drawn from its capture still opens as that capture.
+            at: original.clone(),
+        });
+        Ok(Some(id))
+    }
+
+    /// Adds the relation `r` of `me`; the other end's id when it's on the map.
+    fn edge(&mut self, me: &str, r: &Related) -> Result<Option<String>> {
+        let Some(other) = self.node(&r.node)? else {
+            return Ok(None);
+        };
+        if other == me {
+            return Ok(Some(other));
+        }
+        let (from, to) = if r.outgoing {
+            (me.to_string(), other.clone())
+        } else {
+            (other.clone(), me.to_string())
+        };
+        if self.seen.insert((from.clone(), to.clone(), r.rel)) {
+            self.edges.push(MapEdge {
+                from,
+                to,
+                rel: r.rel,
+                heading: r.rel.heading(true),
+                count: r.count,
+                last: r.last,
+                evidence: r.evidence.clone(),
+                derived: r.derived,
+            });
+        }
+        Ok(Some(other))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1424,6 +1668,66 @@ mod tests {
         s.link_event(id, ents, 0.5).unwrap();
         threads::assign(s, id, true).unwrap();
         id
+    }
+
+    #[test]
+    fn map_reaches_two_hops_and_keeps_captures_as_evidence() {
+        let s = Store::open_in_memory().unwrap();
+        crate::demo::seed(&s).unwrap();
+        threads::backfill(&s).unwrap();
+        let thread = s
+            .with_conn(|c| {
+                Ok(
+                    c.query_row("SELECT id FROM threads WHERE name = 'CLM-482'", [], |r| {
+                        r.get::<_, i64>(0)
+                    })?,
+                )
+            })
+            .unwrap();
+        let q = Lookup {
+            node: None,
+            thread: Some(thread),
+            commit: None,
+            name: None,
+            rels: None,
+            limit: None,
+        };
+        let m = map(&s, &q, 60).unwrap().unwrap();
+        assert_eq!(m.start, format!("thread:{thread}"));
+        let ids: std::collections::HashSet<&str> = m.nodes.iter().map(|n| n.id.as_str()).collect();
+        assert!(
+            m.nodes.iter().all(|n| n.kind != "capture"),
+            "captures are evidence"
+        );
+        for e in &m.edges {
+            assert!(
+                ids.contains(e.from.as_str()) && ids.contains(e.to.as_str()),
+                "{e:?}"
+            );
+            assert!(!e.evidence.is_empty(), "{e:?}");
+        }
+        let label = |kind: &str, l: &str| {
+            m.nodes
+                .iter()
+                .any(|n| n.kind == kind && n.label.contains(l))
+        };
+        assert!(label("ticket", "CLM-482"));
+        assert!(label("file", "RetryPolicy.java"));
+        // Second hop: the repo is reached from the thread, and its own relations come along.
+        let off_start = m
+            .edges
+            .iter()
+            .filter(|e| e.from != m.start && e.to != m.start)
+            .count();
+        assert!(off_start > 0, "no second-hop edges");
+        assert!(
+            label("commit", "guard retries"),
+            "a commit capture is drawn as a commit"
+        );
+        assert!(m.captures.values().any(|c| c.kind == "commit"));
+        // The cap holds.
+        let small = map(&s, &q, 5).unwrap().unwrap();
+        assert!(small.nodes.len() <= 5);
     }
 
     /// `rel` rows as "kind:key" with their evidence.

@@ -49,10 +49,13 @@ picked. Claude Code, GitHub Copilot and Codex CLI all get the same pack, so you 
 mid-task and lose nothing.
 
 ### See how your work connects
-**Graph** shows what any ticket, file, document, conversation or person is related to, and the
-capture or commit that proves each link. Your agent reads the same relations through MCP.
+**Graph** draws whatever you pick (a ticket, file, conversation or person) as a transit map.
+Your subject is the interchange in the middle, and each kind of link is a line running out of it:
+code, commits, agent sessions, tickets, conversations. Click a station to change there. Drag the
+time bar to watch the map build up in the order the work happened. Every link names the capture
+or commit that proves it, and your agent reads the same relations through MCP.
 
-![Graph page for ticket CLM-482: the commits, files, pages and conversations linked to it](docs/graph.png)
+![Graph page: CLM-482 as a transit map, with lines for code, commits, tickets, conversations and apps, and a time bar across two days](docs/graph-map.png)
 
 ### Know whether it helps
 Gizmo records whether the files your agent edited were in the pack it was given. **Context** shows

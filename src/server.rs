@@ -66,6 +66,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/timeline", get(timeline))
         .route("/api/top", get(top))
         .route("/api/related", get(related))
+        .route("/api/graph/map", get(graph_map))
         .route("/api/search", get(search))
         .route("/api/note", post(note))
         .route("/api/ask", post(ask))
@@ -209,6 +210,19 @@ async fn top(State(s): State<AppState>, Query(w): Query<Window>) -> ApiResult {
 
 /// Typed relations of one subject (`graph.rs`): `?node=<id>`, `?thread=<id>`, `?commit=<sha>`
 /// or `?name=<text>`, with optional `rels=<comma list>` and `limit=<rows per relation>`.
+/// A subject's two-hop neighbourhood, shaped for the Graph page's transit map.
+async fn graph_map(State(s): State<AppState>, Query(q): Query<crate::graph::Lookup>) -> ApiResult {
+    let store = s.store.clone();
+    let map = tokio::task::spawn_blocking(move || crate::graph::map(&store, &q, 60))
+        .await
+        .map_err(|e| err(e.into()))?
+        .map_err(err)?;
+    match map {
+        Some(m) => Ok(Json(json!(m))),
+        None => Err((StatusCode::NOT_FOUND, "nothing matches".into())),
+    }
+}
+
 async fn related(State(s): State<AppState>, Query(q): Query<crate::graph::Lookup>) -> ApiResult {
     let store = s.store.clone();
     let answer = tokio::task::spawn_blocking(move || {

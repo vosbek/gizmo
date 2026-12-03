@@ -1,0 +1,206 @@
+/* <gizmo-lineage>, src/graph/Lineage.ts. Every rule is scoped to the element. */
+
+gizmo-lineage {
+  --lg-ease: cubic-bezier(.22, .7, .18, 1);
+  --lg-drawer: 330px;
+  display: block;
+  margin-top: 10px;
+  color: var(--ink);
+  font: 14px/1.4 var(--sans);
+}
+gizmo-lineage * { box-sizing: border-box; }
+gizmo-lineage button {
+  font: inherit; color: inherit; background: none; border: 0; padding: 0; margin: 0;
+  cursor: pointer; text-align: left; box-shadow: none; min-height: 0;
+}
+gizmo-lineage button:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; border-radius: 6px; }
+
+/* ---- bar: hint, kind chips, Fit ---- */
+gizmo-lineage .lg-bar { display: flex; align-items: center; gap: 12px; min-height: 40px; margin-bottom: 8px; }
+gizmo-lineage .lg-hint { display: none; flex: 1 1 160px; min-width: 0; margin: 0; font-size: 12px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+gizmo-lineage .lg-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; flex: 1 1 auto; min-width: 0; }
+gizmo-lineage .lg-lbl { font: 500 10.5px/1 var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3); margin-right: 3px; }
+gizmo-lineage .lg-chip { flex-shrink: 0; display: inline-flex; align-items: center; gap: 4px; font: 500 11.5px/1 var(--sans); padding: 4px 6px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); }
+gizmo-lineage .lg-chip .lg-ic { width: 12px; height: 12px; color: var(--ink-3); }
+gizmo-lineage .lg-chip .lg-n { font: 400 11px/1 var(--mono); color: var(--ink-3); }
+gizmo-lineage .lg-chip[aria-pressed="false"] { background: transparent; color: #8a929d; border-color: #e3e7ec; }
+gizmo-lineage .lg-chip[aria-pressed="false"] .lg-ic { opacity: .5; }
+gizmo-lineage .lg-chip[aria-pressed="false"] .lg-cl { text-decoration: line-through; text-decoration-color: #b9c0ca; }
+gizmo-lineage .lg-chip:hover { border-color: #bfc8d4; }
+gizmo-lineage .lg-btn { flex-shrink: 0; display: inline-flex; align-items: center; gap: 6px; font: 500 12.5px/1 var(--sans); padding: 7px 11px; border: 1px solid var(--line); border-radius: 7px; background: var(--bg); color: var(--ink); box-shadow: 0 1px 2px rgba(13, 47, 99, .05); }
+gizmo-lineage .lg-btn:hover { border-color: #bfc8d4; }
+gizmo-lineage .lg-btn svg { width: 14px; height: 14px; }
+
+/* ---- stage: canvas plus everything that floats over it ---- */
+gizmo-lineage .lg-stage { position: relative; height: 620px; transition: height .5s var(--lg-ease); overflow: hidden; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+gizmo-lineage .lg-canvas {
+  position: absolute; inset: 0; overflow: hidden; outline: none; cursor: grab; touch-action: none;
+  background-color: var(--surface);
+  background-image: radial-gradient(circle, #d5dbe3 1px, transparent 1.2px);
+  background-size: 22px 22px;
+}
+gizmo-lineage .lg-canvas:focus-visible { box-shadow: inset 0 0 0 2px var(--blue); }
+gizmo-lineage .lg-canvas.panning { cursor: grabbing; }
+gizmo-lineage .lg-canvas.camanim { transition: background-position .5s var(--lg-ease), background-size .5s var(--lg-ease); }
+gizmo-lineage .lg-world { position: absolute; left: 0; top: 0; transform-origin: 0 0; will-change: transform; }
+gizmo-lineage .lg-world.camanim { transition: transform .5s var(--lg-ease); }
+gizmo-lineage .lg-layer { position: absolute; left: 0; top: 0; transition: opacity .28s ease; }
+gizmo-lineage .lg-layer.hidden { opacity: 0; transition: none; }
+gizmo-lineage svg.lg-layer { width: 1px; height: 1px; overflow: visible; pointer-events: none; }
+gizmo-lineage .lg-cols, gizmo-lineage .lg-pills { pointer-events: none; }
+gizmo-lineage .lg-loading { position: absolute; inset: 0; display: grid; place-items: center; color: var(--ink-3); font-size: 13px; }
+
+/* column headers */
+gizmo-lineage .lg-colhead { position: absolute; left: 0; top: 0; padding: 0 2px; }
+gizmo-lineage .lg-ct { font: 600 15px/1 var(--display); color: var(--ink); }
+gizmo-lineage .lg-cn { font: 400 11px/1 var(--mono); color: var(--ink-3); margin-left: 7px; }
+gizmo-lineage .lg-cs { font-size: 11.5px; color: var(--ink-3); margin-top: 6px; white-space: nowrap; }
+gizmo-lineage .lg-colhead::after { content: ""; display: block; margin-top: 10px; height: 1px; background: var(--line); }
+gizmo-lineage .lg-empty { position: absolute; left: 0; top: 0; text-align: center; font-size: 12px; color: #8a929d; padding: 14px 0; border-radius: 8px; border: 1px solid #e3e7ec; background: rgba(255, 255, 255, .5); }
+
+/* edges */
+gizmo-lineage .lg-edges path { fill: none; stroke: rgba(28, 87, 165, .42); stroke-width: 1.3; transition: opacity .2s ease, stroke .2s ease, stroke-width .2s ease; }
+gizmo-lineage .lg-edges path.der { stroke-dasharray: 4 4; }
+gizmo-lineage .lg-edges path.nb { stroke: rgba(28, 87, 165, .11); stroke-width: 1; }
+gizmo-lineage .lg-edges path.hl { stroke: var(--blue-ink); stroke-width: 2; }
+gizmo-lineage .lg-edges path.hop { stroke: rgba(28, 87, 165, .24); stroke-width: 1; }
+gizmo-lineage .lg-edges path.hop.hl { stroke: var(--blue); stroke-width: 1.5; }
+gizmo-lineage .lg-pill.hop { color: #8a929d; border-color: #e3e7ec; }
+gizmo-lineage .lg-edges path.nb.hl { stroke: var(--blue); stroke-width: 1.5; }
+gizmo-lineage .lg-ports circle { fill: #fff; stroke: #aeb9c8; stroke-width: 1.2; transition: fill .2s ease, stroke .2s ease, opacity .2s ease; }
+gizmo-lineage .lg-ports circle.hl { fill: var(--blue-ink); stroke: var(--blue-ink); }
+gizmo-lineage .focusing .lg-edges path:not(.hl),
+gizmo-lineage .focusing .lg-ports circle:not(.hl) { opacity: .25; }
+
+/* pills */
+gizmo-lineage .lg-pill {
+  position: absolute; left: 0; top: 0; transform: translate(-50%, -50%);
+  display: flex; flex-direction: column; align-items: center; gap: 2px;
+  font: 500 9.5px/1.1 var(--sans); color: var(--ink-3); background: #fff; border: 1px solid var(--line); border-radius: 999px; padding: 2px 6px;
+  white-space: nowrap; max-width: 84px; pointer-events: none;
+  transition: opacity .2s ease, background .2s, border-color .2s, color .2s;
+}
+gizmo-lineage .lg-pill .lg-h { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+gizmo-lineage .lg-pill.der { border-style: dashed; border-radius: 8px; padding: 2px 6px 3px; }
+gizmo-lineage .lg-pill .lg-pr { font: 500 8px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--blue); }
+gizmo-lineage .lg-pill.nb { opacity: 0; }
+gizmo-lineage .lg-pill.hl { opacity: 1; background: var(--blue-wash); border-color: var(--blue); color: var(--blue-ink); }
+gizmo-lineage .focusing .lg-pill:not(.hl):not(.nb) { opacity: .25; }
+
+/* cards */
+gizmo-lineage .lg-card {
+  position: absolute; left: 0; top: 0; border-radius: 8px; overflow: hidden;
+  background: linear-gradient(#fff, #fbfcfe); border: 1px solid var(--line);
+  box-shadow: 0 1px 2px rgba(13, 47, 99, .06), 0 4px 12px rgba(13, 47, 99, .06);
+  transition: transform .5s var(--lg-ease), width .5s var(--lg-ease), height .5s var(--lg-ease), opacity .3s ease, scale .3s ease, box-shadow .2s ease, border-color .2s ease, background .3s ease;
+}
+gizmo-lineage .lg-card:hover { border-color: #bfc8d4; box-shadow: 0 1px 2px rgba(13, 47, 99, .07), 0 8px 22px rgba(13, 47, 99, .10); }
+gizmo-lineage .lg-card.entering { opacity: 0; scale: .97; }
+gizmo-lineage .lg-card.leaving { opacity: 0; }
+gizmo-lineage .lg-card:has(.lg-main:focus-visible) { outline: 2px solid var(--blue); outline-offset: 3px; }
+gizmo-lineage .lg-main { display: flex; flex-direction: column; width: 100%; height: 92px; padding: 11px 12px 10px; text-align: left; }
+gizmo-lineage .lg-main:focus-visible { outline: none; }
+gizmo-lineage .lg-k { display: flex; align-items: center; gap: 6px; font: 500 10px/1 var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3); height: 14px; }
+gizmo-lineage .lg-ic { width: 14px; height: 14px; flex-shrink: 0; color: var(--ink); }
+gizmo-lineage .lg-ev { margin-left: auto; display: inline-flex; align-items: center; gap: 3px; font: 400 10.5px/1 var(--mono); letter-spacing: 0; color: var(--ink-3); background: var(--surface); border-radius: 999px; padding: 3px 6px 3px 5px; }
+gizmo-lineage .lg-ev svg { width: 10px; height: 10px; }
+gizmo-lineage .lg-t { margin-top: 7px; font: 500 13px/1.3 var(--sans); color: var(--ink); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+gizmo-lineage .lg-m { margin-top: auto; font: 400 11px/1.2 var(--mono); color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+gizmo-lineage .lg-disc { display: flex; align-items: center; gap: 6px; width: 100%; height: 26px; padding: 0 12px; border-top: 1px solid #e8ebf0; font-size: 11.5px; color: var(--ink-3); }
+gizmo-lineage .lg-disc:hover { color: var(--blue); background: #f8fafc; }
+gizmo-lineage .lg-disc svg { width: 10px; height: 10px; transition: transform .2s ease; }
+gizmo-lineage .lg-disc[aria-expanded="true"] svg { transform: rotate(90deg); }
+gizmo-lineage .lg-sym { display: flex; align-items: center; gap: 6px; width: 100%; height: 24px; padding: 0 12px 0 28px; font: 400 11.5px/1 var(--mono); color: var(--ink); }
+gizmo-lineage .lg-sym:hover { background: var(--blue-wash); color: var(--blue-ink); }
+gizmo-lineage .lg-sym-n { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+gizmo-lineage .lg-rt { margin-left: auto; flex-shrink: 0; font: 500 9.5px/1 var(--sans); color: var(--blue); letter-spacing: .04em; }
+gizmo-lineage .lg-card.more-card { background: transparent; box-shadow: none; border-color: #cfd6df; }
+gizmo-lineage .lg-card.more-card .lg-main { height: 100%; align-items: center; justify-content: center; flex-direction: row; gap: 8px; padding: 0; }
+gizmo-lineage .lg-more-t { font: 500 12.5px/1 var(--sans); color: var(--blue); }
+gizmo-lineage .lg-more-s { font: 400 11px/1 var(--mono); color: var(--ink-3); }
+
+gizmo-lineage .lg-card.subject {
+  background: var(--blue-wash); border-color: #c3d3ea;
+  box-shadow: 0 1px 2px rgba(13, 47, 99, .08), 0 10px 28px rgba(13, 47, 99, .12), 0 24px 56px -16px rgba(13, 47, 99, .20);
+}
+gizmo-lineage .lg-card.subject .lg-main { height: 100%; padding: 14px 16px 0; }
+gizmo-lineage .lg-card.subject .lg-t { font: 600 19px/1.2 var(--display); color: var(--blue-ink); margin-top: 9px; letter-spacing: -.005em; }
+gizmo-lineage .lg-card.subject .lg-m { margin-top: 6px; }
+gizmo-lineage .lg-foot { margin-top: auto; display: flex; justify-content: space-between; align-items: center; width: 100%; height: 34px; border-top: 1px solid rgba(13, 47, 99, .10); font: 400 11px/1 var(--mono); color: var(--ink-3); }
+gizmo-lineage .lg-insp { font: 500 11.5px/1 var(--sans); color: var(--blue); }
+gizmo-lineage .lg-tag { margin-left: auto; font: 500 9.5px/1 var(--sans); letter-spacing: .08em; color: var(--blue-ink); background: #fff; border: 1px solid #c3d3ea; border-radius: 999px; padding: 3px 7px; }
+gizmo-lineage .focusing .lg-card:not(.lit) { opacity: .25; }
+
+/* zoom + minimap */
+gizmo-lineage .lg-zoom { display: flex; align-items: center; background: #fff; border: 1px solid var(--line); border-radius: 7px; }
+gizmo-lineage .lg-zoom button { width: 28px; height: 26px; display: grid; place-items: center; color: var(--ink-3); }
+gizmo-lineage .lg-zoom button:hover { color: var(--ink); }
+gizmo-lineage .lg-zoom span { font: 400 11px/1 var(--mono); color: var(--ink-3); min-width: 40px; text-align: center; }
+gizmo-lineage .lg-minimap { position: absolute; right: 16px; bottom: 16px; width: 176px; height: 108px; background: rgba(255, 255, 255, .92); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 1px 2px rgba(13, 47, 99, .06), 0 4px 12px rgba(13, 47, 99, .06); cursor: pointer; transition: right .32s var(--lg-ease); z-index: 2; }
+gizmo-lineage .lg-minimap rect.c { fill: #e3e8ef; }
+gizmo-lineage .lg-minimap rect.s { fill: var(--blue-ink); }
+gizmo-lineage .lg-minimap rect.v { fill: rgba(28, 87, 165, .06); stroke: var(--blue); stroke-width: 1; }
+gizmo-lineage .lg-stage.drawer-open .lg-minimap { right: calc(var(--lg-drawer) + 16px); }
+
+/* hover card */
+gizmo-lineage .lg-hovercard { position: absolute; z-index: 5; width: 280px; background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; pointer-events: none; box-shadow: 0 1px 2px rgba(13, 47, 99, .08), 0 12px 32px rgba(13, 47, 99, .14); opacity: 0; transform: translateY(3px); transition: opacity .16s ease, transform .16s ease; }
+gizmo-lineage .lg-hovercard.on { opacity: 1; transform: none; }
+gizmo-lineage .lg-hr { font: 500 12px/1.3 var(--sans); color: var(--blue-ink); margin-top: 6px; }
+gizmo-lineage .lg-hr em { font: 500 9.5px/1 var(--mono); font-style: normal; letter-spacing: .08em; text-transform: uppercase; color: var(--blue); border: 1px dashed var(--blue); border-radius: 999px; padding: 2px 6px; margin-left: 6px; }
+gizmo-lineage .lg-ht { font: 500 13px/1.3 var(--sans); margin-top: 6px; overflow-wrap: anywhere; }
+gizmo-lineage .lg-hovercard ul { list-style: none; margin: 10px 0 0; padding: 8px 0 0; border-top: 1px solid #eceff3; }
+gizmo-lineage .lg-hovercard li { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; padding: 3px 0; font-size: 11.5px; }
+gizmo-lineage .lg-hovercard .lg-a { grid-column: 1 / -1; font: 500 9.5px/1 var(--mono); letter-spacing: .06em; text-transform: uppercase; color: var(--ink-3); }
+gizmo-lineage .lg-hovercard .lg-w { font: 400 11px/1.3 var(--mono); color: var(--ink-3); }
+gizmo-lineage .lg-hovercard .lg-x { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* inspector drawer, overlaying the stage's right side */
+gizmo-lineage .lg-drawer {
+  position: absolute; top: 0; right: 0; bottom: 0; width: var(--lg-drawer); max-width: 100%; z-index: 10; overflow: auto;
+  background: #fff; border-left: 1px solid var(--line); box-shadow: -10px 0 30px rgba(13, 47, 99, .07);
+  transform: translateX(100%); visibility: hidden; transition: transform .32s var(--lg-ease), visibility 0s linear .32s;
+  padding: 16px 20px 28px;
+}
+gizmo-lineage .lg-drawer.open { transform: none; visibility: visible; transition: transform .32s var(--lg-ease), visibility 0s; }
+gizmo-lineage .lg-dh { display: flex; align-items: center; justify-content: space-between; }
+gizmo-lineage .lg-dh .lg-x { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 6px; color: var(--ink-3); }
+gizmo-lineage .lg-dh .lg-x:hover { background: var(--surface); color: var(--ink); }
+gizmo-lineage .lg-drawer h2 { font: 600 23px/1.18 var(--display); margin: 10px 0 0; color: var(--ink); letter-spacing: -.01em; overflow-wrap: anywhere; }
+gizmo-lineage .lg-dm { font: 400 11.5px/1.3 var(--mono); color: var(--ink-3); margin-top: 8px; }
+gizmo-lineage .lg-from { font-size: 12.5px; color: var(--ink-3); margin: 12px 0 0; padding: 8px 10px; background: var(--surface); border-radius: 6px; }
+gizmo-lineage .lg-from b { color: var(--ink); font-weight: 500; }
+gizmo-lineage .lg-ghost { display: flex; align-items: center; justify-content: center; gap: 7px; width: 100%; margin-top: 14px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 7px; font: 500 12.5px/1 var(--sans); color: var(--blue); text-align: center; }
+gizmo-lineage .lg-ghost:hover { background: var(--blue-wash); border-color: #c3d3ea; }
+gizmo-lineage .lg-ghost svg { width: 14px; height: 14px; }
+gizmo-lineage .lg-drawer section { margin-top: 22px; }
+gizmo-lineage .lg-drawer h3 { display: flex; align-items: baseline; gap: 8px; margin: 0 0 8px; font: 600 14.5px/1 var(--display); letter-spacing: 0; text-transform: none; color: var(--ink); }
+gizmo-lineage .lg-drawer h3 span { font: 400 11px/1 var(--mono); color: var(--ink-3); }
+gizmo-lineage .lg-none { font-size: 12.5px; color: var(--ink-3); margin: 0; }
+gizmo-lineage .lg-grp { margin-top: 10px; }
+gizmo-lineage .lg-grp-h { font: 500 10px/1 var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3); padding: 4px 0; }
+gizmo-lineage .lg-rel { display: flex; align-items: center; gap: 8px; width: calc(100% + 16px); padding: 6px 8px; margin: 0 -8px; border-radius: 6px; font-size: 13px; }
+gizmo-lineage .lg-rel:hover { background: var(--surface); }
+gizmo-lineage .lg-lb { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+gizmo-lineage .lg-pb { font: 500 9px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--blue); border: 1px dashed var(--blue); border-radius: 999px; padding: 2px 5px; }
+gizmo-lineage .lg-rel .lg-ct { font: 400 11px/1 var(--mono); color: var(--ink-3); }
+gizmo-lineage .lg-proof { list-style: none; margin: 0; padding: 0; }
+gizmo-lineage .lg-proof li { padding: 8px 0; border-top: 1px solid #eceff3; }
+gizmo-lineage .lg-proof li:first-child { border-top: 0; }
+gizmo-lineage .lg-pa { display: flex; justify-content: space-between; gap: 8px; font: 500 9.5px/1 var(--mono); letter-spacing: .06em; text-transform: uppercase; color: var(--ink-3); }
+gizmo-lineage .lg-pa time { letter-spacing: 0; text-transform: none; font-weight: 400; font-size: 11px; }
+gizmo-lineage .lg-pt { font-size: 12.5px; margin-top: 4px; overflow-wrap: anywhere; }
+gizmo-lineage .lg-pf { font-size: 11px; color: var(--ink-3); margin-top: 3px; }
+
+/* toast, inside the stage */
+gizmo-lineage .lg-toast { position: absolute; left: 50%; bottom: 20px; z-index: 20; transform: translate(-50%, 8px); background: var(--ink); color: #fff; font: 500 12.5px/1 var(--sans); padding: 9px 14px; border-radius: 7px; opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s; white-space: nowrap; }
+gizmo-lineage .lg-toast.on { opacity: 1; transform: translate(-50%, 0); }
+gizmo-lineage .lg-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+gizmo-lineage.lg-reduced *,
+gizmo-lineage.lg-reduced *::before,
+gizmo-lineage.lg-reduced *::after { transition: none !important; animation: none !important; }
+@media (prefers-reduced-motion: reduce) {
+  gizmo-lineage *, gizmo-lineage *::before, gizmo-lineage *::after { transition: none !important; animation: none !important; }
+}
+gizmo-lineage .lg-minimap.off { display: none; }
+gizmo-lineage .lg-zoom svg { width: 12px; height: 12px; }
