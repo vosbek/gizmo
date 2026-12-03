@@ -859,7 +859,11 @@ mod tests {
         let p = paths_in(tmp.path()).unwrap();
         // A child that has already exited stands in for a Gizmo that quit without restarting.
         let mut child = std::process::Command::new(if cfg!(windows) { "cmd" } else { "true" })
-            .args(if cfg!(windows) { &["/C", "exit"][..] } else { &[][..] })
+            .args(if cfg!(windows) {
+                &["/C", "exit"][..]
+            } else {
+                &[][..]
+            })
             .spawn()
             .unwrap();
         let gone = child.id();

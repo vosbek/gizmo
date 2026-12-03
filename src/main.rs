@@ -456,7 +456,10 @@ fn run_hook(paths: &config::Paths, action: &str, what: &str, repo: bool) -> Resu
             let on = if r.commit && r.push { "on" } else { "off" };
             println!("{:<12} git hooks {on}", r.name);
         }
-        println!("new repos get git hooks: {}", if s.auto { "yes" } else { "no" });
+        println!(
+            "new repos get git hooks: {}",
+            if s.auto { "yes" } else { "no" }
+        );
         return Ok(());
     }
     let agents = match what {
@@ -483,7 +486,11 @@ fn run_hook(paths: &config::Paths, action: &str, what: &str, repo: bool) -> Resu
                 "codex" => agent::remove_codex(repo)?,
                 _ => agent::remove_copilot(repo)?,
             };
-            let state = if removed { "removed" } else { "nothing to remove" };
+            let state = if removed {
+                "removed"
+            } else {
+                "nothing to remove"
+            };
             println!("{name:<12} {state} for {scope}   {}", path.display());
         }
     }
@@ -558,13 +565,22 @@ mod tests {
     #[test]
     fn hook_commands_read_new_and_old_spellings() {
         let p = |v: &[&str]| parse_hook_args(&strings(v));
-        assert_eq!(p(&["install", "agents"]), Some(("install", "agents", false)));
-        assert_eq!(p(&["remove", "claude", "--repo"]), Some(("remove", "claude", true)));
+        assert_eq!(
+            p(&["install", "agents"]),
+            Some(("install", "agents", false))
+        );
+        assert_eq!(
+            p(&["remove", "claude", "--repo"]),
+            Some(("remove", "claude", true))
+        );
         assert_eq!(p(&["remove", "all"]), Some(("remove", "all", false)));
         assert_eq!(p(&["install"]), Some(("install", "git", false)));
         assert_eq!(p(&["remove"]), Some(("remove", "git", false)));
         // Older spellings.
-        assert_eq!(p(&["install-agents", "--project"]), Some(("install", "agents", true)));
+        assert_eq!(
+            p(&["install-agents", "--project"]),
+            Some(("install", "agents", true))
+        );
         assert_eq!(p(&["install-copilot"]), Some(("install", "copilot", false)));
         assert_eq!(p(&["remove-all"]), Some(("remove", "all", false)));
         // Anything else shows the help.
