@@ -257,10 +257,10 @@ mod tests {
 
     #[test]
     fn vscode_title() {
-        let e = from_window("Code.exe", "● store.rs - cairn - Visual Studio Code");
+        let e = from_window("Code.exe", "● store.rs - gizmo - Visual Studio Code");
         let k = kinds(&e);
         assert!(k.contains(&"file:store.rs".into()), "{k:?}");
-        assert!(k.contains(&"repo:cairn".into()), "{k:?}");
+        assert!(k.contains(&"repo:gizmo".into()), "{k:?}");
         assert!(k.contains(&"app:VS Code".into()), "{k:?}");
     }
 

@@ -11,7 +11,7 @@ use crate::llm::Llm;
 use crate::store::{self, Event, Store};
 
 const PERSONA: &str =
-    "You are Cairn, a terse senior-engineer sidekick running on the user's workstation. \
+    "You are Gizmo, a terse senior-engineer sidekick running on the user's workstation. \
 Be concrete and brief. Prefer bullet points and code. Never invent facts about the user's work; \
 if the context doesn't contain it, say so.";
 
@@ -103,7 +103,7 @@ pub struct CommitIn {
     pub body: String,
     #[serde(default)]
     pub files: Vec<String>,
-    /// Repo root on disk (lets Cairn register and index the repo).
+    /// Repo root on disk (lets Gizmo register and index the repo).
     #[serde(default)]
     pub root: Option<String>,
     #[serde(default)]
@@ -267,7 +267,7 @@ impl Assistant {
         let text = self.llm.chat(PERSONA, &user).await?;
         self.store.insert_event(
             "ai",
-            "cairn",
+            "gizmo",
             &format!("Q: {}", clip(question, 120)),
             &text,
             0,
@@ -302,7 +302,7 @@ impl Assistant {
         let answer = self.llm.chat(PERSONA, &user).await?;
         let id = self
             .store
-            .insert_event("ai", "cairn", &format!("{action:?}"), &answer, 0)?;
+            .insert_event("ai", "gizmo", &format!("{action:?}"), &answer, 0)?;
         self.store.link_event(id, &extract::from_text(&text), 0.5)?;
         Ok(Answer {
             text: answer,
@@ -324,7 +324,7 @@ impl Assistant {
         );
         let text = self.llm.chat(PERSONA, &user).await?;
         self.store
-            .insert_event("ai", "cairn", "Daily digest", &text, 0)?;
+            .insert_event("ai", "gizmo", "Daily digest", &text, 0)?;
         Ok(Answer {
             text,
             sources: vec![],
@@ -436,7 +436,7 @@ impl Assistant {
         );
         let text = self.llm.chat(PERSONA, &user).await?;
         self.store
-            .insert_event("ai", "cairn", "Morning brief", &text, 0)?;
+            .insert_event("ai", "gizmo", "Morning brief", &text, 0)?;
         Ok(Answer {
             text,
             sources: vec![],
@@ -580,7 +580,7 @@ mod tests {
         let a = assistant();
         let id = a
             .note(
-                "Decided to route Cairn through the DevXP AIP for cost tagging. DEVXP-77",
+                "Decided to route Gizmo through the DevXP AIP for cost tagging. DEVXP-77",
                 false,
             )
             .await

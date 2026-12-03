@@ -1,14 +1,14 @@
-//! Desktop shell: tray icon, global hotkeys, and a native Cairn window.
+//! Desktop shell: tray icon, global hotkeys, and a native Gizmo window.
 //!
 //! Two processes from one exe:
-//!   cairn.exe          background: tray, hotkeys, capture, index, API. Never starts a
+//!   gizmo.exe          background: tray, hotkeys, capture, index, API. Never starts a
 //!                      browser engine, so it stays small.
-//!   cairn.exe window   the UI: a native window embedding the system web view (WebView2 on
+//!   gizmo.exe window   the UI: a native window embedding the system web view (WebView2 on
 //!                      Windows, via `wry`). Launched on demand; closing it ends the process,
 //!                      so every byte the web engine used goes back to the OS.
-//! If the web view can't start, Cairn opens Edge in app mode instead.
+//! If the web view can't start, Gizmo opens Edge in app mode instead.
 //!
-//!   Ctrl+Alt+Space  open Cairn                          (configurable in [hotkeys])
+//!   Ctrl+Alt+Space  open Gizmo                          (configurable in [hotkeys])
 //!   Ctrl+Alt+K      stash current clipboard as a pinned note
 
 use anyhow::Result;
@@ -90,9 +90,9 @@ pub fn run(ctx: ShellCtx, open_now: bool) -> Result<()> {
                 ctx.paused.store(now, Ordering::Relaxed);
                 if let Some(t) = &tray {
                     let _ = t.set_tooltip(Some(if now {
-                        "Cairn — paused"
+                        "Gizmo — paused"
                     } else {
-                        "Cairn — capturing"
+                        "Gizmo — capturing"
                     }));
                 }
             }
@@ -109,7 +109,7 @@ pub fn run(ctx: ShellCtx, open_now: bool) -> Result<()> {
     })
 }
 
-/// Start `cairn window` as its own process. Falls back to the browser if that fails.
+/// Start `gizmo window` as its own process. Falls back to the browser if that fails.
 fn spawn_window(url: &str) -> Option<std::process::Child> {
     let exe = std::env::current_exe().ok()?;
     match std::process::Command::new(exe)
@@ -125,7 +125,7 @@ fn spawn_window(url: &str) -> Option<std::process::Child> {
     }
 }
 
-/// `cairn window`: host the UI in a native window until it's closed, then exit.
+/// `gizmo window`: host the UI in a native window until it's closed, then exit.
 pub fn run_window(url: String, data_dir: std::path::PathBuf) -> Result<()> {
     let event_loop = EventLoopBuilder::<()>::with_user_event().build();
     let open = match open_window(&event_loop, &url, &data_dir) {
@@ -159,7 +159,7 @@ fn open_window(
 ) -> Result<OpenWindow> {
     let mut context = Box::new(WebContext::new(Some(data_dir.to_path_buf())));
     let window = WindowBuilder::new()
-        .with_title("Cairn")
+        .with_title("Gizmo")
         .with_inner_size(LogicalSize::new(1280.0, 860.0))
         .with_min_inner_size(LogicalSize::new(720.0, 520.0))
         .with_window_icon(Some(tao::window::Icon::from_rgba(icon_rgba(), ICON, ICON)?))
@@ -198,7 +198,7 @@ fn register_hotkeys(
             return None;
         }
     };
-    // A hotkey another app already owns fails to register; Cairn keeps running without it.
+    // A hotkey another app already owns fails to register; Gizmo keeps running without it.
     let register = |spec: &str| -> Option<u32> {
         if spec.trim().is_empty() {
             return None;
@@ -236,7 +236,7 @@ fn register_hotkeys(
 
 fn build_tray(ctx: &Arc<ShellCtx>, proxy: EventLoopProxy<Cmd>) -> Result<TrayIcon> {
     let open = MenuItem::new(
-        format!("Open Cairn\t{}", pretty(&ctx.hotkeys.open)),
+        format!("Open Gizmo\t{}", pretty(&ctx.hotkeys.open)),
         true,
         None,
     );
@@ -284,7 +284,7 @@ fn build_tray(ctx: &Arc<ShellCtx>, proxy: EventLoopProxy<Cmd>) -> Result<TrayIco
 
     Ok(TrayIconBuilder::new()
         .with_menu(Box::new(menu))
-        .with_tooltip("Cairn — capturing")
+        .with_tooltip("Gizmo — capturing")
         .with_icon(tray_icon::Icon::from_rgba(icon_rgba(), ICON, ICON)?)
         .build()?)
 }
@@ -340,23 +340,40 @@ fn pretty(spec: &str) -> String {
 
 const ICON: u32 = 32;
 
-/// 32x32 icon drawn in code: three stacked stones (a cairn) in blue on transparent.
+/// 32x32 icon drawn in code: the Gizmo mark, an eight-tooth gear with an open hub,
+/// in Nationwide blue on transparent. 4x4 supersampled so the teeth stay crisp.
 fn icon_rgba() -> Vec<u8> {
+    const TEETH: f32 = 8.0;
+    let inside = |x: f32, y: f32| {
+        let (dx, dy) = (x - 16.0, y - 16.0);
+        let r = (dx * dx + dy * dy).sqrt();
+        if r < 4.8 {
+            return false; // hub
+        }
+        if r <= 11.2 {
+            return true; // body
+        }
+        // Where this angle falls within one tooth pitch: teeth span the middle of each pitch.
+        let a = dy.atan2(dx) + std::f32::consts::FRAC_PI_2 + std::f32::consts::PI / TEETH * 0.5;
+        let f = (a / std::f32::consts::TAU * TEETH).rem_euclid(1.0);
+        r <= 15.0 && (0.1..=0.4).contains(&f)
+    };
     let mut rgba = vec![0u8; (ICON * ICON * 4) as usize];
-    let stones = [
-        (16.0, 25.0, 12.0, 5.0),
-        (16.0, 16.0, 9.0, 4.2),
-        (16.0, 8.5, 6.0, 3.6),
-    ];
     for y in 0..ICON {
         for x in 0..ICON {
-            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-            if stones
-                .iter()
-                .any(|&(cx, cy, rx, ry)| ((fx - cx) / rx).powi(2) + ((fy - cy) / ry).powi(2) <= 1.0)
-            {
+            let mut hits = 0u32;
+            for sy in 0..4 {
+                for sx in 0..4 {
+                    let (fx, fy) = (
+                        x as f32 + (sx as f32 + 0.5) / 4.0,
+                        y as f32 + (sy as f32 + 0.5) / 4.0,
+                    );
+                    hits += u32::from(inside(fx, fy));
+                }
+            }
+            if hits > 0 {
                 let i = ((y * ICON + x) * 4) as usize;
-                rgba[i..i + 4].copy_from_slice(&[0x1C, 0x57, 0xA5, 0xFF]);
+                rgba[i..i + 4].copy_from_slice(&[0x1C, 0x57, 0xA5, (hits * 255 / 16) as u8]);
             }
         }
     }

@@ -1,9 +1,9 @@
 // Art for the UI, two ways:
 //   1. Images generated with Codex CLI ($imagegen) into src/art/generated/<slot>.png
 //      (see prompts.json and `pnpm art`). When a slot's image exists, it's used.
-//   2. Until then, every slot draws generative art with Effect UI's Canvas: a cairn of
-//      ink-and-wash stones built from your actual work. One stone per thread, sized by
-//      attention, stacked heaviest first, over faint topographic contours.
+//   2. Until then, every slot draws generative art with Effect UI's Canvas: a drafted
+//      mechanism built from your actual work. One gear per thread, sized by attention,
+//      meshed in a train from the biggest down, on a faint drafting grid.
 import { Canvas, type Html } from "@effect/ui/html"
 import prompts from "./prompts.json"
 
@@ -20,13 +20,13 @@ export const artUrl = (slot: Slot): string | undefined => {
   return hit === undefined ? undefined : generated[hit]
 }
 
-export interface Stone {
+export interface Part {
   readonly label: string
   readonly weight: number
   readonly kind: string
 }
 
-// ---- deterministic randomness, so the same day always draws the same cairn ----
+// ---- deterministic randomness, so the same day always draws the same mechanism ----
 const hash = (s: string): number => {
   let h = 2166136261
   for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619)
@@ -43,67 +43,58 @@ const rng = (seed: number) => {
   }
 }
 
-const INK = "#16181b"
+// Nationwide palette, same tokens as styles.css.
+const INK = "#15191f"
+const MUTED = "#5a6370"
 const BLUE = "#1c57a5"
-const BLUE_SOFT = "#c9daf1"
-const GRAY = "#d8dce1"
-const GRAY_DEEP = "#aeb4bc"
+const BLUE_DEEP = "#0d2f63"
+const BLUE_TINT = "#e8eff9"
+const RULE = "#d8dde4"
+const WASH = "#f3f5f8"
 
-const fillFor = (kind: string, r: () => number): string => {
+const fillFor = (kind: string): string => {
   switch (kind) {
     case "repo":
       return BLUE
     case "file":
     case "symbol":
-      return BLUE_SOFT
+      return BLUE_TINT
+    case "error":
+      return RULE
     case "ticket":
     case "pr":
     case "issue":
       return "#ffffff"
-    case "error":
-      return GRAY_DEEP
     default:
-      return r() > 0.5 ? GRAY : "#eceef1"
+      return WASH
   }
 }
 
-// A closed, slightly irregular blob: eight points around an ellipse joined by curves.
-const blob = (cx: number, cy: number, rx: number, ry: number, r: () => number): Array<Canvas.PathCommand> => {
-  const n = 8
-  const pts = Array.from({ length: n }, (_, i) => {
-    const a = (i / n) * Math.PI * 2
-    const j = 1 + (r() - 0.5) * 0.16
-    const flat = a > 0 && a < Math.PI ? 0.88 : 1 // stones sit flatter on the bottom
-    return { x: cx + Math.cos(a) * rx * j, y: cy + Math.sin(a) * ry * j * flat }
-  })
-  const mid = (p: { x: number; y: number }, q: { x: number; y: number }) => ({ x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 })
-  const start = mid(pts[n - 1]!, pts[0]!)
-  const cmds: Array<Canvas.PathCommand> = [Canvas.PathCommand.MoveTo(start)]
-  for (let i = 0; i < n; i++) {
-    const p = pts[i]!
-    const m = mid(p, pts[(i + 1) % n]!)
-    cmds.push(Canvas.PathCommand.QuadTo({ cpx: p.x, cpy: p.y, x: m.x, y: m.y }))
+// A spur gear outline: trapezoid teeth around a root circle, all straight segments.
+const gear = (cx: number, cy: number, radius: number, teeth: number, phase: number): Array<Canvas.PathCommand> => {
+  const depth = Math.min(radius * 0.16, 9)
+  const root = radius - depth
+  const step = (Math.PI * 2) / teeth
+  const at = (a: number, rr: number) => ({ x: cx + Math.cos(a) * rr, y: cy + Math.sin(a) * rr })
+  const cmds: Array<Canvas.PathCommand> = []
+  for (let i = 0; i < teeth; i++) {
+    const a = phase + i * step
+    const pts = [at(a, root), at(a + step * 0.12, radius), at(a + step * 0.38, radius), at(a + step * 0.5, root)]
+    pts.forEach((p, k) => cmds.push(i === 0 && k === 0 ? Canvas.PathCommand.MoveTo(p) : Canvas.PathCommand.LineTo(p)))
   }
   cmds.push(Canvas.PathCommand.Close())
   return cmds
 }
 
-// Wobbly closed contour around a center, like a topographic map line.
-const contour = (cx: number, cy: number, radius: number, maxRx: number, r: () => number): Array<Canvas.PathCommand> => {
-  const n = 28
-  const phase = r() * Math.PI * 2
-  const cmds: Array<Canvas.PathCommand> = []
-  for (let i = 0; i <= n; i++) {
-    const a = (i / n) * Math.PI * 2
-    const wob = 1 + 0.07 * Math.sin(a * 3 + phase) + 0.04 * Math.sin(a * 5 - phase)
-    const p = { x: cx + Math.cos(a) * Math.min(radius * 1.6, maxRx) * wob, y: cy + Math.sin(a) * radius * 0.8 * wob }
-    cmds.push(i === 0 ? Canvas.PathCommand.MoveTo(p) : Canvas.PathCommand.LineTo(p))
-  }
-  return cmds
-}
+const line = (x1: number, y1: number, x2: number, y2: number, stroke: string, lineWidth = 1): Canvas.Shape =>
+  Canvas.Path({
+    commands: [Canvas.PathCommand.MoveTo({ x: x1, y: y1 }), Canvas.PathCommand.LineTo({ x: x2, y: y2 })],
+    stroke,
+    lineWidth
+  })
 
-export const cairnScene = (
-  stones: ReadonlyArray<Stone>,
+export const gizmoScene = (
+  parts: ReadonlyArray<Part>,
   seedText: string,
   width: number,
   height: number,
@@ -112,96 +103,132 @@ export const cairnScene = (
   const r = rng(hash(seedText))
   const shapes: Array<Canvas.Shape> = [Canvas.Rect({ x: 0, y: 0, width, height, fill: "#ffffff" })]
 
-  // Topographic lines centered somewhere behind the cairn.
-  const cx = width * (options.labels ? 0.36 : 0.5)
-  const groundY = height * 0.86
-  for (let i = 1; i <= 7; i++) {
-    shapes.push(
-      Canvas.Path({
-        commands: contour(cx + (r() - 0.5) * 30, groundY - height * 0.3, i * height * 0.075, Math.min(cx, width - cx) * 0.92, r),
-        stroke: "rgba(28, 87, 165, 0.10)",
-        lineWidth: 1
-      })
-    )
-  }
+  // Drafting grid.
+  const cell = 24
+  for (let x = cell; x < width; x += cell) shapes.push(line(x, 0, x, height, "rgba(28,87,165,0.06)"))
+  for (let y = cell; y < height; y += cell) shapes.push(line(0, y, width, y, "rgba(28,87,165,0.06)"))
 
-  // Ground: a single ink line with a little life in it.
-  const ground: Array<Canvas.PathCommand> = [Canvas.PathCommand.MoveTo({ x: width * 0.06, y: groundY })]
-  for (let x = width * 0.06; x <= width * 0.94; x += width / 14) {
-    ground.push(Canvas.PathCommand.LineTo({ x, y: groundY + (r() - 0.5) * 2.5 }))
-  }
-  shapes.push(Canvas.Path({ commands: ground, stroke: INK, lineWidth: 1.2, lineCap: "round" }))
+  const list = [...parts].sort((a, b) => b.weight - a.weight).slice(0, 6)
+  const items = list.length > 0 ? list : [
+    { label: "", weight: 3, kind: "repo" },
+    { label: "", weight: 2, kind: "topic" },
+    { label: "", weight: 1, kind: "file" }
+  ]
+  const maxW = Math.max(...items.map((p) => p.weight), 1)
 
-  const list = [...stones].sort((a, b) => b.weight - a.weight).slice(0, 6)
-  const items = list.length > 0 ? list : [{ label: "", weight: 3, kind: "topic" }, { label: "", weight: 2, kind: "repo" }, {
-    label: "",
-    weight: 1,
-    kind: "file"
-  }]
-  const maxW = Math.max(...items.map((s) => s.weight), 1)
-  const room = groundY - height * 0.1
-  const sizes = items.map((s) => 0.45 + 0.55 * Math.sqrt(s.weight / maxW))
-  const totalH = sizes.reduce((a, b) => a + b, 0)
-  const unit = Math.min(room / (totalH * 1.75), width * (options.labels ? 0.075 : 0.11))
-
-  let y = groundY
-  items.forEach((s, i) => {
-    const rx = unit * sizes[i]! * (options.labels ? 2.3 : 1.75)
-    const ry = unit * sizes[i]! * 0.82
-    const scx = cx + (r() - 0.5) * unit * 0.5
-    const scy = y - ry * 0.92
-    // Wash shadow, then the stone, then a few hatch strokes for texture.
-    shapes.push(Canvas.Path({ commands: blob(scx + ry * 0.18, scy + ry * 0.2, rx, ry, r), fill: "rgba(22,24,27,0.07)" }))
-    shapes.push(
-      Canvas.Path({ commands: blob(scx, scy, rx, ry, r), fill: fillFor(s.kind, r), stroke: INK, lineWidth: 1.4, lineJoin: "round" })
-    )
-    for (let k = 0; k < 3; k++) {
-      const hx = scx + rx * (0.15 + 0.18 * k)
-      shapes.push(
-        Canvas.Path({
-          commands: [
-            Canvas.PathCommand.MoveTo({ x: hx, y: scy + ry * 0.15 }),
-            Canvas.PathCommand.LineTo({ x: hx + ry * 0.25, y: scy + ry * 0.55 })
-          ],
-          stroke: s.kind === "repo" ? "rgba(255,255,255,0.45)" : "rgba(22,24,27,0.18)",
-          lineWidth: 1
-        })
-      )
+  // Lay the gear train out in unit space: each gear meshes with the one before it,
+  // turning a little further round each time so the train curls instead of overlapping.
+  const radii = items.map((p) => 0.4 + 0.6 * Math.sqrt(p.weight / maxW))
+  const centers: Array<{ x: number; y: number }> = [{ x: 0, y: 0 }]
+  let heading = -0.6 + r() * 0.4
+  for (let i = 1; i < items.length; i++) {
+    const prev = centers[i - 1]!
+    const d = (radii[i - 1]! + radii[i]!) * 0.95
+    heading += 0.7 + r() * 0.5
+    // Swing further round until the new gear clears every gear but the one it meshes with.
+    let spot = prev
+    for (let k = 0; k < 24; k++) {
+      const a = heading + k * 0.26
+      spot = { x: prev.x + Math.cos(a) * d, y: prev.y + Math.sin(a) * d }
+      const clear = centers.slice(0, -1).every((c, j) => Math.hypot(c.x - spot.x, c.y - spot.y) > (radii[j]! + radii[i]!) * 1.04)
+      if (clear) {
+        heading = a
+        break
+      }
     }
-    if (options.labels && s.label !== "") {
-      const lx = width * 0.64
+    centers.push(spot)
+  }
+  const minX = Math.min(...centers.map((c, i) => c.x - radii[i]!))
+  const maxX = Math.max(...centers.map((c, i) => c.x + radii[i]!))
+  const minY = Math.min(...centers.map((c, i) => c.y - radii[i]!))
+  const maxY = Math.max(...centers.map((c, i) => c.y + radii[i]!))
+  const boxW = width * (options.labels ? 0.56 : 0.9)
+  const boxH = height * 0.84
+  const scale = Math.min(boxW / (maxX - minX), boxH / (maxY - minY))
+  const offX = (options.labels ? width * 0.04 : (width - (maxX - minX) * scale) / 2) - minX * scale
+  const offY = (height - (maxY - minY) * scale) / 2 - minY * scale
+  const pitch = 13
+
+  const placed = items.map((p, i) => ({
+    part: p,
+    x: offX + centers[i]!.x * scale,
+    y: offY + centers[i]!.y * scale,
+    radius: radii[i]! * scale
+  }))
+
+  // Construction lines through the main gear's center.
+  const main = placed[0]!
+  shapes.push(line(main.x, 6, main.x, height - 6, "rgba(13,47,99,0.16)"))
+  shapes.push(line(Math.max(6, main.x - main.radius * 1.4), main.y, main.x + main.radius * 1.4, main.y, "rgba(13,47,99,0.16)"))
+
+  placed.forEach((g, i) => {
+    const teeth = Math.max(8, Math.round((Math.PI * 2 * g.radius) / pitch))
+    const phase = r() * Math.PI
+    const filled = fillFor(g.part.kind)
+    shapes.push(Canvas.Path({ commands: gear(g.x + 3, g.y + 4, g.radius, teeth, phase), fill: "rgba(21,25,31,0.06)" }))
+    shapes.push(
+      Canvas.Path({ commands: gear(g.x, g.y, g.radius, teeth, phase), fill: filled, stroke: INK, lineWidth: 1.3, lineJoin: "round" })
+    )
+    const onBlue = filled === BLUE
+    shapes.push(Canvas.Circle({ x: g.x, y: g.y, radius: g.radius * 0.62, stroke: onBlue ? "rgba(255,255,255,0.45)" : "rgba(21,25,31,0.22)", lineWidth: 1 }))
+    shapes.push(Canvas.Circle({ x: g.x, y: g.y, radius: Math.max(3, g.radius * 0.2), fill: "#ffffff", stroke: INK, lineWidth: 1.2 }))
+    shapes.push(Canvas.Circle({ x: g.x, y: g.y, radius: Math.max(1.2, g.radius * 0.05), fill: i === 0 ? BLUE_DEEP : INK }))
+  })
+
+  if (options.labels) {
+    // Leader lines out to a label column, spaced so labels never collide.
+    const lx = width * 0.66
+    const rows = placed
+      .map((g) => ({ g, y: g.y }))
+      .filter((row) => row.g.part.label !== "")
+      .sort((a, b) => a.y - b.y)
+    const gap = 22
+    for (let i = 1; i < rows.length; i++) rows[i]!.y = Math.max(rows[i]!.y, rows[i - 1]!.y + gap)
+    const overflow = rows.length > 0 ? rows[rows.length - 1]!.y - (height - 14) : 0
+    if (overflow > 0) rows.forEach((row) => (row.y -= overflow))
+    rows.forEach(({ g, y }, i) => {
       shapes.push(
         Canvas.Path({
           commands: [
-            Canvas.PathCommand.MoveTo({ x: scx + rx + 4, y: scy }),
-            Canvas.PathCommand.LineTo({ x: lx - 8, y: scy })
+            Canvas.PathCommand.MoveTo({ x: g.x + g.radius + 4, y: g.y }),
+            Canvas.PathCommand.LineTo({ x: lx - 22, y }),
+            Canvas.PathCommand.LineTo({ x: lx - 8, y })
           ],
-          stroke: "rgba(22,24,27,0.35)",
+          stroke: "rgba(21,25,31,0.35)",
           lineWidth: 0.8
         })
       )
       shapes.push(
         Canvas.Text({
           x: lx,
-          y: scy,
-          content: s.label.length > 30 ? `${s.label.slice(0, 29)}…` : s.label,
-          font: `13px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif`,
-          fill: INK,
+          y,
+          content: g.part.label.length > 30 ? `${g.part.label.slice(0, 29)}…` : g.part.label,
+          font: `${i === 0 ? 600 : 400} 13px "IBM Plex Sans", "Segoe UI", system-ui, sans-serif`,
+          fill: i === 0 ? BLUE_DEEP : INK,
           baseline: "middle"
         })
       )
-    }
-    y = scy - ry * 0.78
-  })
+    })
+    shapes.push(
+      Canvas.Text({
+        x: lx,
+        y: 14,
+        content: "FIG. 1",
+        font: `500 10px "IBM Plex Mono", Consolas, monospace`,
+        fill: MUTED,
+        baseline: "middle"
+      })
+    )
+  }
   return shapes
 }
 
-// A slot shows the Codex-generated image if there is one, else the generative cairn.
+// A slot shows the Codex-generated image if there is one, else the generative mechanism.
 export const ArtSlot = <M>(
   h: Html.H<M>,
   slot: Slot,
   options: {
-    readonly stones?: ReadonlyArray<Stone>
+    readonly parts?: ReadonlyArray<Part>
     readonly seed?: string
     readonly width?: number
     readonly height?: number
@@ -220,7 +247,7 @@ export const ArtSlot = <M>(
     width,
     height,
     pixelRatio: "auto",
-    shapes: cairnScene(options.stones ?? [], options.seed ?? slot, width, height, { labels: options.labels ?? false })
+    shapes: gizmoScene(options.parts ?? [], options.seed ?? slot, width, height, { labels: options.labels ?? false })
   })
     .class("art", "art-generative", options.className ?? "")
     .attr("role", "img")

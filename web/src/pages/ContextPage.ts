@@ -67,7 +67,7 @@ type Pack = typeof Pack.Type
 
 const CodeTag = Query.Tag("code")
 
-export class GetRepos extends Query.Service<GetRepos>()("cairn/GetRepos", {
+export class GetRepos extends Query.Service<GetRepos>()("gizmo/GetRepos", {
   success: Schema.Array(Repo),
   error: ApiError,
   staleTime: "3 seconds",
@@ -77,7 +77,7 @@ export class GetRepos extends Query.Service<GetRepos>()("cairn/GetRepos", {
   static readonly layer = this.toLayer(() => getJson<ReadonlyArray<Repo>>("/api/code/repos"))
 }
 
-export class GetAgentStats extends Query.Service<GetAgentStats>()("cairn/GetAgentStats", {
+export class GetAgentStats extends Query.Service<GetAgentStats>()("gizmo/GetAgentStats", {
   success: Stats,
   error: ApiError,
   staleTime: "10 seconds",
@@ -87,7 +87,7 @@ export class GetAgentStats extends Query.Service<GetAgentStats>()("cairn/GetAgen
   static readonly layer = this.toLayer(() => getJson<Stats>("/api/agent/stats?hours=168"))
 }
 
-export class GetRecentPacks extends Query.Service<GetRecentPacks>()("cairn/GetRecentPacks", {
+export class GetRecentPacks extends Query.Service<GetRecentPacks>()("gizmo/GetRecentPacks", {
   success: Schema.Array(PackRow),
   error: ApiError,
   staleTime: "10 seconds",
@@ -111,7 +111,7 @@ export const ContextPageMessage = UiSchema.TaggedEnum({
   ClickedCopyPack: {}
 })
 
-export class BuildPack extends Command.Service<BuildPack>()("cairn/BuildPack", {
+export class BuildPack extends Command.Service<BuildPack>()("gizmo/BuildPack", {
   args: { task: Schema.String },
   success: ContextPageMessage,
   mode: "switch",
@@ -127,7 +127,7 @@ export class BuildPack extends Command.Service<BuildPack>()("cairn/BuildPack", {
   )
 }
 
-export class AddRepo extends Command.Service<AddRepo>()("cairn/AddRepo", {
+export class AddRepo extends Command.Service<AddRepo>()("gizmo/AddRepo", {
   args: { path: Schema.String },
   success: ContextPageMessage,
   invalidates: () => [CodeTag]
@@ -142,7 +142,7 @@ export class AddRepo extends Command.Service<AddRepo>()("cairn/AddRepo", {
   )
 }
 
-export class ChangeRepos extends Command.Service<ChangeRepos>()("cairn/ChangeRepos", {
+export class ChangeRepos extends Command.Service<ChangeRepos>()("gizmo/ChangeRepos", {
   args: { op: Schema.Literals(["remove", "reindex"]), id: Schema.Number },
   invalidates: () => [CodeTag]
 }) {
@@ -161,18 +161,18 @@ const CopyText = Command.make(
 
 const pct = (n: number) => `${Math.round(n * 100)}%`
 
-const AGENT_NAMES: Record<string, string> = { claude: "Claude Code", copilot: "Copilot", codex: "Codex CLI", ui: "Cairn UI" }
+const AGENT_NAMES: Record<string, string> = { claude: "Claude Code", copilot: "Copilot", codex: "Codex CLI", ui: "Gizmo UI" }
 
 const evidence = (s: Stats): string => {
   if (s.sessions === 0 && s.packs === 0) {
     return "No agent sessions yet. Install the hooks below, then use Claude Code, Copilot or Codex in an indexed repo."
   }
   const parts = [
-    `In the last 7 days Cairn served ${s.packs} context pack${s.packs === 1 ? "" : "s"} (about ${Math.round(s.avg_pack_tokens)} tokens each) across ${s.sessions} agent session${s.sessions === 1 ? "" : "s"}.`
+    `In the last 7 days Gizmo served ${s.packs} context pack${s.packs === 1 ? "" : "s"} (about ${Math.round(s.avg_pack_tokens)} tokens each) across ${s.sessions} agent session${s.sessions === 1 ? "" : "s"}.`
   ]
   if (s.edits > 0 && s.hit_rate !== null) {
     parts.push(
-      `Agents edited ${s.edits} file${s.edits === 1 ? "" : "s"}; ${s.edits_in_pack} of them (${pct(s.hit_rate)}) were already in a pack Cairn had served that session.`
+      `Agents edited ${s.edits} file${s.edits === 1 ? "" : "s"}; ${s.edits_in_pack} of them (${pct(s.hit_rate)}) were already in a pack Gizmo had served that session.`
     )
   }
   return parts.join(" ")
@@ -228,7 +228,7 @@ export const ContextPage = Html.component({
         h.div.class("hero-text").children(
           h.h1("Context engine"),
           h.p.class("lede").children(
-            "Cairn joins what you've been doing to the code you've been doing it in. When Claude Code, Copilot or Codex starts a task, it gets the methods, errors, decisions and commits that matter, each with the reason it was picked."
+            "Gizmo joins what you've been doing to the code you've been doing it in. When Claude Code, Copilot or Codex starts a task, it gets the methods, errors, decisions and commits that matter, each with the reason it was picked."
           )
         ),
         ArtSlot(h, "context-engine", { width: 420, height: 260, className: "hero-art" })
@@ -254,14 +254,14 @@ export const ContextPage = Html.component({
                 )
               )
           )
-          : AsyncResult.isFailure(stats) && ErrorNote(h, "Can't reach Cairn. Is cairn.exe running?")
+          : AsyncResult.isFailure(stats) && ErrorNote(h, "Can't reach Gizmo. Is gizmo.exe running?")
       ),
 
       // ---- try a pack ----
       h.section.class("block").children(
         h.div.class("block-head").children(h.h2("Build a pack")),
         h.p.class("muted small").children(
-          "What an agent would receive for a task. Agents get this automatically through the hooks, or on demand through the cairn_context MCP tool."
+          "What an agent would receive for a task. Agents get this automatically through the hooks, or on demand through the gizmo_context MCP tool."
         ),
         h.form.class("ask").on("submit", ContextPageMessage.SubmittedTask()).children(
           h.input
@@ -349,14 +349,14 @@ export const ContextPage = Html.component({
         h.div.class("block-head").children(h.h2("Connect your agents")),
         h.pre.class("setup").children(
           [
-            "cairn.exe hook install-agents        # Claude Code, Codex CLI and Copilot, for your user",
-            "cairn.exe hook install-agents --project   # or just this repo (commit the files)",
-            "claude mcp add cairn -- \"C:\\path\\to\\cairn.exe\" mcp   # on-demand cairn_context tool",
-            "cairn.exe hook install               # capture commits in this repo"
+            "gizmo.exe hook install-agents        # Claude Code, Codex CLI and Copilot, for your user",
+            "gizmo.exe hook install-agents --project   # or just this repo (commit the files)",
+            "claude mcp add gizmo -- \"C:\\path\\to\\gizmo.exe\" mcp   # on-demand gizmo_context tool",
+            "gizmo.exe hook install               # capture commits in this repo"
           ].join("\n")
         ),
         h.p.class("muted small").children(
-          "Hooks inject a pack on each prompt (capped by prompt_budget_tokens under [code] in config.toml) and a short primer at session start. If Cairn isn't running they do nothing."
+          "Hooks inject a pack on each prompt (capped by prompt_budget_tokens under [code] in config.toml) and a short primer at session start. If Gizmo isn't running they do nothing."
         )
       )
     )

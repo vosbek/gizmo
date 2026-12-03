@@ -1,9 +1,9 @@
 //! Git integration.
-//!   cairn hook install   add a post-commit hook to the repo in the current directory
-//!   cairn commit         (called by the hook) send HEAD's commit to the running Cairn
+//!   gizmo hook install   add a post-commit hook to the repo in the current directory
+//!   gizmo commit         (called by the hook) send HEAD's commit to the running Gizmo
 //!
 //! Commits become first-class graph events: repo ↔ files ↔ tickets ↔ branch,
-//! which is the strongest signal Cairn gets about what you actually shipped.
+//! which is the strongest signal Gizmo gets about what you actually shipped.
 
 use anyhow::{bail, Context, Result};
 use serde_json::json;
@@ -87,11 +87,11 @@ pub fn install_hook() -> Result<()> {
     let exe = std::env::current_exe()?
         .to_string_lossy()
         .replace('\\', "/");
-    let line = format!("\"{exe}\" commit >/dev/null 2>&1 &  # cairn");
+    let line = format!("\"{exe}\" commit >/dev/null 2>&1 &  # gizmo");
 
     let existing = std::fs::read_to_string(&hook).unwrap_or_default();
-    if existing.contains("# cairn") {
-        println!("Cairn hook already installed in {}", hook.display());
+    if existing.contains("# gizmo") {
+        println!("Gizmo hook already installed in {}", hook.display());
         return Ok(());
     }
     let content = if existing.is_empty() {

@@ -1,4 +1,4 @@
-// Ask: grounded Q&A over everything Cairn captured.
+// Ask: grounded Q&A over everything Gizmo captured.
 import { Answer, ApiError, postJson } from "#domain/Api"
 import { AnswerView, ErrorNote } from "#components/Views"
 import { Command, Component, UiSchema } from "@effect/ui"
@@ -21,7 +21,7 @@ export const AskPageEvents = UiSchema.TaggedEnum({
   RequestedOpenEvent: { id: Schema.Number }
 })
 
-export class AskCairn extends Command.Service<AskCairn>()("cairn/AskCairn", {
+export class AskGizmo extends Command.Service<AskGizmo>()("gizmo/AskGizmo", {
   args: { question: Schema.String },
   success: AskPageMessage,
   mode: "switch"
@@ -61,19 +61,19 @@ export const AskPage = Html.component({
   message: AskPageMessage,
   events: AskPageEvents
 }).make({
-  // Opened with a question (from the graph's "Ask Cairn about this"): ask it right away.
+  // Opened with a question (from the graph's "Ask Gizmo about this"): ask it right away.
   init: ($) => {
     const start = $.set({ question: $.props.initialQuestion, answer: null, error: null, copied: false })
-    return $.props.initialQuestion === "" ? start : start.run(AskCairn.make({ question: $.props.initialQuestion }))
+    return $.props.initialQuestion === "" ? start : start.run(AskGizmo.make({ question: $.props.initialQuestion }))
   },
   update: {
     UpdatedQuestion: ($, { value }) => $.evolve({ question: value }),
     SubmittedQuestion: ($) =>
       $.model.question.trim() === ""
         ? $.model
-        : $.evolve({ error: null, copied: false }).run(AskCairn.make({ question: $.model.question.trim() })),
+        : $.evolve({ error: null, copied: false }).run(AskGizmo.make({ question: $.model.question.trim() })),
     PickedSuggestion: ($, { question }) =>
-      $.evolve({ question, error: null, copied: false }).run(AskCairn.make({ question })),
+      $.evolve({ question, error: null, copied: false }).run(AskGizmo.make({ question })),
     SucceededAsk: ($, { answer }) => $.evolve({ answer }),
     FailedAsk: ($, { reason }) => $.evolve({ error: reason }),
     ClickedCopy: ($) =>
@@ -81,12 +81,12 @@ export const AskPage = Html.component({
     ClickedSource: ($, { id }) => $.emit(AskPageEvents.RequestedOpenEvent({ id }))
   },
   view: (h, model) => {
-    const asking = h.isRunning(AskCairn)
+    const asking = h.isRunning(AskGizmo)
     return h.section.class("page").children(
       h.header.class("page-head").children(
         h.h1("Ask your history"),
         h.p.class("lede").children(
-          "Answers come from what this machine captured: windows, clips, notes, commits and earlier answers. Cairn cites what it used."
+          "Answers come from what this machine captured: windows, clips, notes, commits and earlier answers. Gizmo cites what it used."
         )
       ),
       h.form.class("ask").on("submit", AskPageMessage.SubmittedQuestion()).children(
@@ -117,4 +117,4 @@ export const AskPage = Html.component({
         })
     )
   }
-}).pipe(Component.provide(AskCairn.layer))
+}).pipe(Component.provide(AskGizmo.layer))

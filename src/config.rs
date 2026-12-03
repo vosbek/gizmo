@@ -1,4 +1,4 @@
-//! Configuration: `%APPDATA%\cairn\config.toml` on Windows (created on first run).
+//! Configuration: `%APPDATA%\gizmo\config.toml` on Windows (created on first run).
 
 use anyhow::{Context, Result};
 use directories::ProjectDirs;
@@ -228,13 +228,52 @@ pub struct Paths {
 }
 
 pub fn paths() -> Result<Paths> {
-    let dirs = ProjectDirs::from("", "", "cairn").context("no home directory")?;
+    let dirs = ProjectDirs::from("", "", "gizmo").context("no home directory")?;
+    migrate_from_cairn(&dirs);
     std::fs::create_dir_all(dirs.config_dir())?;
     std::fs::create_dir_all(dirs.data_local_dir())?;
     Ok(Paths {
         config_file: dirs.config_dir().join("config.toml"),
-        db_file: dirs.data_local_dir().join("cairn.db"),
+        db_file: dirs.data_local_dir().join("gizmo.db"),
     })
+}
+
+/// Gizmo was called Cairn. Move an existing Cairn install's config and database across
+/// once, so nothing captured before the rename is lost. Best effort: any failure just
+/// means Gizmo starts fresh, and the old folders are left untouched.
+fn migrate_from_cairn(dirs: &ProjectDirs) {
+    let Some(old) = ProjectDirs::from("", "", "cairn") else {
+        return;
+    };
+    let moves = [
+        (
+            old.config_dir().to_path_buf(),
+            dirs.config_dir().to_path_buf(),
+        ),
+        (
+            old.data_local_dir().to_path_buf(),
+            dirs.data_local_dir().to_path_buf(),
+        ),
+    ];
+    for (from, to) in moves {
+        if from == to || !from.exists() || to.exists() {
+            continue;
+        }
+        if let Some(parent) = to.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if std::fs::rename(&from, &to).is_ok() {
+            tracing::info!("moved {} to {}", from.display(), to.display());
+        }
+    }
+    // The database files inside keep their old names until renamed here (WAL files too).
+    for suffix in ["", "-wal", "-shm"] {
+        let from = dirs.data_local_dir().join(format!("cairn.db{suffix}"));
+        let to = dirs.data_local_dir().join(format!("gizmo.db{suffix}"));
+        if from.exists() && !to.exists() {
+            let _ = std::fs::rename(from, to);
+        }
+    }
 }
 
 impl Config {

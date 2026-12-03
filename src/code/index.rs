@@ -448,7 +448,7 @@ pub struct Indexer {
 impl Indexer {
     pub fn spawn(self, every: Duration) -> std::thread::JoinHandle<()> {
         std::thread::Builder::new()
-            .name("cairn-index".into())
+            .name("gizmo-index".into())
             .spawn(move || {
                 for r in &self.roots {
                     if let Err(e) = register(&self.store, Path::new(r)) {

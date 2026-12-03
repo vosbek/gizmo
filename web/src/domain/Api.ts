@@ -1,8 +1,8 @@
-// Shapes of the Cairn JSON API (src/server.rs) and a tiny fetch layer.
+// Shapes of the Gizmo JSON API (src/server.rs) and a tiny fetch layer.
 import { Query } from "@effect/ui"
 import { Effect, Schema } from "effect"
 
-export const CairnEvent = Schema.Struct({
+export const GizmoEvent = Schema.Struct({
   id: Schema.Number,
   ts: Schema.Number,
   kind: Schema.String,
@@ -12,7 +12,7 @@ export const CairnEvent = Schema.Struct({
   duration_ms: Schema.Number,
   pinned: Schema.Boolean
 })
-export type CairnEvent = typeof CairnEvent.Type
+export type GizmoEvent = typeof GizmoEvent.Type
 
 export const GraphNode = Schema.Struct({
   id: Schema.Number,
@@ -42,7 +42,7 @@ export const AppTime = Schema.Struct({ app: Schema.String, minutes: Schema.Numbe
 export type AppTime = typeof AppTime.Type
 
 export const Timeline = Schema.Struct({
-  events: Schema.Array(CairnEvent),
+  events: Schema.Array(GizmoEvent),
   apps: Schema.Array(AppTime)
 })
 export type Timeline = typeof Timeline.Type
@@ -62,15 +62,15 @@ export const Resume = Schema.Struct({
   day_start: Schema.Number,
   day_end: Schema.Number,
   threads: Schema.Array(GraphNode),
-  last_events: Schema.Array(CairnEvent),
-  pinned: Schema.Array(CairnEvent),
+  last_events: Schema.Array(GizmoEvent),
+  pinned: Schema.Array(GizmoEvent),
   focus: FocusStats
 })
 export type Resume = typeof Resume.Type
 
 export const Answer = Schema.Struct({
   text: Schema.String,
-  sources: Schema.Array(CairnEvent),
+  sources: Schema.Array(GizmoEvent),
   model: Schema.String
 })
 export type Answer = typeof Answer.Type
@@ -79,14 +79,14 @@ export const Status = Schema.Struct({ model: Schema.String, paused: Schema.Boole
 export type Status = typeof Status.Type
 
 export const SearchResults = Schema.Struct({
-  events: Schema.Array(CairnEvent),
+  events: Schema.Array(GizmoEvent),
   nodes: Schema.Array(GraphNode)
 })
 export type SearchResults = typeof SearchResults.Type
 
 export const NodeContext = Schema.Struct({
   neighbors: Schema.Array(GraphNode),
-  events: Schema.Array(CairnEvent)
+  events: Schema.Array(GizmoEvent)
 })
 export type NodeContext = typeof NodeContext.Type
 

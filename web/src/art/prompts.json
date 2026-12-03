@@ -1,40 +1,40 @@
 {
-  "style": "Quiet editorial illustration in ink line and soft gray wash on warm white paper, with one restrained accent color, a deep corporate blue (#1C57A5). Hand-drawn feel, generous white space, calm and precise like an engineering field notebook. Background must be plain white or very light paper so it sits on a white web page. No text, no letters, no numbers, no logos, no UI, no people's faces, no glossy 3D, no neon, no purple gradients.",
+  "style": "Precise technical illustration in the style of a clean engineering drawing: fine black ink line on pure white, light gray construction lines and a faint drafting grid, with one accent color only, Nationwide blue (#1C57A5), plus pale blue tint (#E8EFF9) for fills. Calm, exact, generous white space, like a patent drawing or an instrument maker's notebook. Background must be plain white. No text, no letters, no numbers, no logos, no UI, no people's faces, no glossy 3D, no gradients, no neon, no purple, no warm or sepia tones.",
   "slots": {
     "today-morning": {
       "size": "1536x1024",
-      "alt": "Ink drawing of a stone cairn on a ridge at first light",
-      "prompt": "A small stacked-stone cairn on a ridge trail at dawn, low sun hinted with a pale blue wash, topographic contour lines faintly drawn across the hillside, mountains suggested in a few strokes. Composition leaves the left 55% mostly empty white for text; subject on the right third."
+      "alt": "Line drawing of a small brass-and-steel instrument being wound up at the start of the day",
+      "prompt": "A small precise mechanical instrument on a drafting table at morning, its winding key turned, a few meshing gears visible through a cutaway, one gear filled with blue. Faint drafting grid, a set square and pencil nearby. Left 55% mostly empty white for text; subject on the right third."
     },
     "today-afternoon": {
       "size": "1536x1024",
-      "alt": "Ink drawing of a cairn beside a winding trail at midday",
-      "prompt": "A stacked-stone cairn beside a switchback trail climbing a slope at midday, a few hikers' footprints, contour lines and a thin blue stream. Left 55% mostly empty white; subject on the right third."
+      "alt": "Line drawing of a gear train running at full speed with motion lines",
+      "prompt": "A compact gear train mechanism running, light motion arcs around the gears, one driving gear filled with blue, an exploded-view callout of a single gear with construction lines. Left 55% mostly empty white; subject on the right third."
     },
     "today-evening": {
       "size": "1536x1024",
-      "alt": "Ink drawing of a cairn at dusk with a lantern",
-      "prompt": "A stacked-stone cairn at dusk on a high plateau, a small lantern glowing at its base rendered with a touch of blue-gray wash, first stars as tiny ink dots. Left 55% mostly empty white; subject on the right third."
+      "alt": "Line drawing of a mechanism at rest under a small desk lamp",
+      "prompt": "The same small mechanism at rest at the end of the day, a slim desk lamp casting a soft pale-blue pool of light, tools put away neatly in a tray. Left 55% mostly empty white; subject on the right third."
     },
     "context-engine": {
       "size": "1536x1024",
-      "alt": "Ink drawing of a surveyor's map table with routes traced in blue",
-      "prompt": "A surveyor's map table seen from above: a topographic map with one route traced in blue ink connecting several small cairn symbols, a compass, a pencil and a few index cards. Feels like assembling the right context for a journey. Left 50% mostly empty white."
+      "alt": "Line drawing of an exploded assembly diagram with one path traced in blue",
+      "prompt": "An exploded assembly diagram seen slightly from above: many small parts laid out with thin dashed alignment lines, and one path traced in blue ink connecting the few parts that matter for the job, the rest in gray. Feels like picking exactly the right parts. Left 50% mostly empty white."
     },
     "graph-empty": {
       "size": "1024x1024",
-      "alt": "Ink drawing of a single stone waiting to be stacked",
-      "prompt": "A single smooth stone resting on bare ground with faint contour lines radiating around it, plenty of empty white space, a sense of a cairn not yet built."
+      "alt": "Line drawing of a single gear waiting for the rest of its mechanism",
+      "prompt": "A single gear lying on a drafting grid with faint construction circles around it showing where its mating gears will go, plenty of empty white space, a sense of a mechanism not yet assembled."
     },
     "ask-empty": {
       "size": "1024x1024",
-      "alt": "Ink drawing of a trail marker pointing into fog",
-      "prompt": "A weathered wooden trail marker post beside a small cairn, the path ahead fading into a soft gray-blue wash of fog. Calm, inviting, lots of white space."
+      "alt": "Line drawing of a magnifying loupe over a small mechanism",
+      "prompt": "A watchmaker's loupe resting beside a small open mechanism, one gear under the loupe tinted blue, thin construction lines. Calm, inviting, lots of white space."
     },
     "workbench": {
       "size": "1536x1024",
-      "alt": "Ink drawing of a field workbench with tools and stones",
-      "prompt": "An outdoor field workbench with a few tools laid out neatly (a small hammer, a chisel, a measuring tape, a notebook), and three stones being sorted by size, one tinted blue. Left 55% mostly empty white."
+      "alt": "Line drawing of an engineer's workbench with tools laid out",
+      "prompt": "A tidy engineer's workbench seen from the front: precision screwdrivers, calipers, tweezers and a notebook laid out in a row, three small parts being sorted by size, one tinted blue. Left 55% mostly empty white."
     }
   }
 }

@@ -48,7 +48,7 @@ impl Capturer {
 
     pub fn spawn(self) -> std::thread::JoinHandle<()> {
         std::thread::Builder::new()
-            .name("cairn-capture".into())
+            .name("gizmo-capture".into())
             .spawn(move || self.run())
             .expect("spawn capture thread")
     }
@@ -209,7 +209,7 @@ impl Capturer {
                 .exclude_title_contains
                 .iter()
                 .any(|s| t.contains(&s.to_lowercase()))
-            || p.contains("cairn") // don't capture ourselves
+            || p.contains("gizmo") // don't capture ourselves
     }
 }
 

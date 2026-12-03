@@ -1,6 +1,6 @@
 // Search: full text over every capture, plus matching graph nodes.
-import { ApiError, CairnEvent, EventsTag, deleteJson, postJson } from "#domain/Api"
-import { GetEvent, SearchCaptures } from "#queries/Cairn"
+import { ApiError, GizmoEvent, EventsTag, deleteJson, postJson } from "#domain/Api"
+import { GetEvent, SearchCaptures } from "#queries/Gizmo"
 import { ErrorNote, EventTable } from "#components/Views"
 import { Command, Component, UiSchema } from "@effect/ui"
 import { Html } from "@effect/ui/html"
@@ -20,7 +20,7 @@ export const SearchPageEvents = UiSchema.TaggedEnum({
   RequestedGraph: { id: Schema.Number }
 })
 
-export class ChangeEvent extends Command.Service<ChangeEvent>()("cairn/ChangeEvent", {
+export class ChangeEvent extends Command.Service<ChangeEvent>()("gizmo/ChangeEvent", {
   args: { id: Schema.Number, op: Schema.Literals(["pin", "unpin", "delete"]) },
   invalidates: () => [EventsTag]
 }) {
@@ -70,9 +70,9 @@ export const SearchPage = Html.component({
     const results = h.queries.results
     const single = h.queries.single
     const rows = {
-      onPin: (e: CairnEvent) => SearchPageMessage.ClickedPin({ id: e.id, pinned: !e.pinned }),
-      onDelete: (e: CairnEvent) => SearchPageMessage.ClickedDelete({ id: e.id }),
-      onOpen: (e: CairnEvent) => SearchPageMessage.ClickedOpen({ text: e.text || e.title })
+      onPin: (e: GizmoEvent) => SearchPageMessage.ClickedPin({ id: e.id, pinned: !e.pinned }),
+      onDelete: (e: GizmoEvent) => SearchPageMessage.ClickedDelete({ id: e.id }),
+      onOpen: (e: GizmoEvent) => SearchPageMessage.ClickedOpen({ text: e.text || e.title })
     }
     return h.section.class("page").children(
       h.header.class("page-head").children(
@@ -85,7 +85,7 @@ export const SearchPage = Html.component({
         .value(model.q)
         .on("input", ({ value }) => SearchPageMessage.UpdatedQuery({ value })),
       AsyncResult.isSuccess(single) && single.value !== null && EventTable(h, [single.value], rows),
-      AsyncResult.isFailure(results) && ErrorNote(h, "Search failed. Is cairn.exe running?"),
+      AsyncResult.isFailure(results) && ErrorNote(h, "Search failed. Is gizmo.exe running?"),
       AsyncResult.isSuccess(results) &&
         h.div.children(
           results.value.nodes.length > 0 &&

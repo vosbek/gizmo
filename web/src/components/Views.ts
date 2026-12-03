@@ -1,5 +1,5 @@
 // Stateless view functions shared by pages.
-import type { Answer, CairnEvent } from "#domain/Api"
+import type { Answer, GizmoEvent } from "#domain/Api"
 import { KIND_LABEL, clip, clock, durationOf } from "#domain/format"
 import { Html, Markdown, MarkdownParser } from "@effect/ui/html"
 
@@ -51,12 +51,12 @@ export const ErrorNote = <M>(h: Html.H<M>, message: string) =>
   h.p.class("error").attr("role", "alert").children(message)
 
 export interface RowHandlers<M> {
-  readonly onPin: (e: CairnEvent) => M
-  readonly onDelete: (e: CairnEvent) => M
-  readonly onOpen: (e: CairnEvent) => M
+  readonly onPin: (e: GizmoEvent) => M
+  readonly onDelete: (e: GizmoEvent) => M
+  readonly onOpen: (e: GizmoEvent) => M
 }
 
-export const EventTable = <M>(h: Html.H<M>, events: ReadonlyArray<CairnEvent>, on: RowHandlers<M>) =>
+export const EventTable = <M>(h: Html.H<M>, events: ReadonlyArray<GizmoEvent>, on: RowHandlers<M>) =>
   events.length === 0
     ? h.p.class("muted").children("Nothing captured here yet.")
     : h.table.class("events").children(

@@ -1,7 +1,7 @@
 // Today: where you left off, where today's attention is going, and the timeline.
-import { Answer, ApiError, CairnEvent, FocusStats, postJson } from "#domain/Api"
+import { Answer, ApiError, GizmoEvent, FocusStats, postJson } from "#domain/Api"
 import { clip, clock, dayName, greeting, minutes } from "#domain/format"
-import { GetFocus, GetResume, GetTimeline } from "#queries/Cairn"
+import { GetFocus, GetResume, GetTimeline } from "#queries/Gizmo"
 import { AnswerView, ErrorNote, EventTable } from "#components/Views"
 import { ChangeEvent } from "../pages/SearchPage.ts"
 import { Command, Component, UiSchema } from "@effect/ui"
@@ -31,7 +31,7 @@ export const TodayPageEvents = UiSchema.TaggedEnum({
   RequestedWorkbench: { text: Schema.String }
 })
 
-export class WriteSummary extends Command.Service<WriteSummary>()("cairn/WriteSummary", {
+export class WriteSummary extends Command.Service<WriteSummary>()("gizmo/WriteSummary", {
   args: { which: Which },
   success: TodayPageMessage,
   group: ["which"],
@@ -82,7 +82,7 @@ const focusSentence = (f: FocusStats): string => {
 }
 
 // The day as one ribbon: every focus span placed by time, shaded by kind of work.
-const Ribbon = <M>(h: Html.H<M>, events: ReadonlyArray<CairnEvent>) => {
+const Ribbon = <M>(h: Html.H<M>, events: ReadonlyArray<GizmoEvent>) => {
   const spans = events.filter((e) => e.kind === "focus" && e.duration_ms >= 30_000)
   if (spans.length === 0) return null
   const first = Math.min(...spans.map((e) => e.ts))
@@ -157,9 +157,9 @@ export const TodayPage = Html.component({
   view: (h, model) => {
     const { focus, resume, timeline } = h.queries
     const rows = {
-      onPin: (e: CairnEvent) => TodayPageMessage.ClickedPin({ id: e.id, pinned: !e.pinned }),
-      onDelete: (e: CairnEvent) => TodayPageMessage.ClickedDelete({ id: e.id }),
-      onOpen: (e: CairnEvent) => TodayPageMessage.ClickedOpen({ text: e.text || e.title })
+      onPin: (e: GizmoEvent) => TodayPageMessage.ClickedPin({ id: e.id, pinned: !e.pinned }),
+      onDelete: (e: GizmoEvent) => TodayPageMessage.ClickedDelete({ id: e.id }),
+      onOpen: (e: GizmoEvent) => TodayPageMessage.ClickedOpen({ text: e.text || e.title })
     }
     const briefing = h.isRunning(WriteSummary, { which: "brief" })
     const digesting = h.isRunning(WriteSummary, { which: "digest" })
@@ -171,9 +171,9 @@ export const TodayPage = Html.component({
             AsyncResult.isSuccess(focus) ? focusSentence(focus.value) : "Reading today's captures…"
           )
         ),
-        // Yesterday's threads, stacked as a cairn: biggest stone is where most time went.
+        // Yesterday's threads as a gear train: the biggest gear is where most time went.
         ArtSlot(h, timeSlot(), {
-          stones: AsyncResult.isSuccess(resume) && resume.value !== null
+          parts: AsyncResult.isSuccess(resume) && resume.value !== null
             ? resume.value.threads.map((n) => ({ label: n.label, weight: n.weight, kind: n.kind }))
             : [],
           seed: AsyncResult.isSuccess(resume) && resume.value !== null ? String(resume.value.day_start) : "today",
@@ -183,7 +183,7 @@ export const TodayPage = Html.component({
           className: "hero-art"
         })
       ),
-      AsyncResult.isFailure(timeline) && ErrorNote(h, "Can't reach Cairn. Is cairn.exe running in the tray?"),
+      AsyncResult.isFailure(timeline) && ErrorNote(h, "Can't reach Gizmo. Is gizmo.exe running in the tray?"),
 
       // ---- where you left off ----
       AsyncResult.isSuccess(resume) && resume.value !== null &&

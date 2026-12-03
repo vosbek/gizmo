@@ -1,5 +1,5 @@
-//! `cairn --demo`: a separate database seeded with two realistic (fictional) days,
-//! so you can try every page, or show Cairn to someone, without capturing anything.
+//! `gizmo --demo`: a separate database seeded with two realistic (fictional) days,
+//! so you can try every page, or show Gizmo to someone, without capturing anything.
 
 use anyhow::Result;
 
@@ -91,7 +91,7 @@ const YESTERDAY: &[Span] = &[
         32,
         26,
         "Code.exe",
-        "bedrock.rs - cairn - Visual Studio Code",
+        "bedrock.rs - gizmo - Visual Studio Code",
     ),
     s(
         13,
@@ -221,7 +221,7 @@ const TODAY: &[Span] = &[
         0,
         38,
         "Code.exe",
-        "capture.rs - cairn - Visual Studio Code",
+        "capture.rs - gizmo - Visual Studio Code",
     ),
 ];
 

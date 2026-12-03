@@ -2,7 +2,7 @@
 import { GraphData } from "#domain/Api"
 import { clock, minutes } from "#domain/format"
 import { SimEdge, SimNode, fit, hit, radius, seed, step, toWorld } from "#domain/layout"
-import { GetGraph, GetNodeContext } from "#queries/Cairn"
+import { GetGraph, GetNodeContext } from "#queries/Gizmo"
 import { ErrorNote } from "#components/Views"
 import { ArtSlot } from "../art/Art.ts"
 import { Component, UiSchema } from "@effect/ui"
@@ -13,10 +13,10 @@ import { AsyncResult } from "effect/reactivity"
 const W = 900
 const H = 600
 
-const INK = "#16181b"
+const INK = "#15191f"
 const BLUE = "#1c57a5"
-const BLUE_LIGHT = "#8fb3e0"
-const GRAY = "#a3a9b2"
+const BLUE_LIGHT = "#8fb0dc"
+const GRAY = "#9aa3ae"
 const RING_KINDS = new Set(["ticket", "pr", "issue", "error"])
 
 const fillOf = (kind: string): string => {
@@ -131,7 +131,7 @@ const sceneOf = (model: GraphPageModel): ReadonlyArray<Canvas.Shape> => {
           x: n.x + r + 4 / f.scale,
           y: n.y,
           content: n.label.length > 34 ? `${n.label.slice(0, 33)}…` : n.label,
-          font: `${12 / f.scale}px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif`,
+          font: `${12 / f.scale}px "IBM Plex Sans", "Segoe UI", system-ui, sans-serif`,
           fill: INK,
           baseline: "middle"
         })
@@ -266,7 +266,7 @@ export const GraphPage = Html.component({
           }), label)
         )
       ),
-      AsyncResult.isFailure(graph) && ErrorNote(h, "Couldn't load the graph. Is cairn.exe running?"),
+      AsyncResult.isFailure(graph) && ErrorNote(h, "Couldn't load the graph. Is gizmo.exe running?"),
       h.div.class("graph").children(
         Canvas.view(h, {
           width: W,
@@ -326,7 +326,7 @@ export const GraphPage = Html.component({
               h.button.class("btn").attr("type", "button").on(
                 "click",
                 GraphPageMessage.ClickedAskAbout({ label: selected.label })
-              ).children("Ask Cairn about this")
+              ).children("Ask Gizmo about this")
             )
         )
       )

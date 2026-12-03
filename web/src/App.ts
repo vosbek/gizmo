@@ -3,7 +3,7 @@
 // survives switching tabs. A page opened *with* something (a clip, a node, a
 // question) is re-keyed so it starts fresh with that seed.
 import { ApiError, postJson } from "#domain/Api"
-import { GetStatus } from "#queries/Cairn"
+import { GetStatus } from "#queries/Gizmo"
 import { Command, Component, Head, UiSchema } from "@effect/ui"
 import { Switch, Tabs } from "@effect/ui-kit"
 import { Html, HtmlSubscription } from "@effect/ui/html"
@@ -40,7 +40,7 @@ export const AppMessage = UiSchema.TaggedEnum({
   RequestedSearchPage: { q: Schema.String }
 })
 
-export class SetPaused extends Command.Service<SetPaused>()("cairn/SetPaused", {
+export class SetPaused extends Command.Service<SetPaused>()("gizmo/SetPaused", {
   args: { paused: Schema.Boolean },
   success: AppMessage,
   mode: "switch"
@@ -99,7 +99,7 @@ export const App = Html.component({
       return alt && tab !== undefined ? AppMessage.PressedShortcut({ tab: tab.value }) : undefined
     }, { preventDefault: true })
   ],
-  head: ({ model }) => [Head.title(`Cairn · ${TABS.find((t) => t.value === model.tab)?.label ?? ""}`)],
+  head: ({ model }) => [Head.title(`Gizmo · ${TABS.find((t) => t.value === model.tab)?.label ?? ""}`)],
   view: (h, model) => {
     const status = h.queries.status
     const online = AsyncResult.isSuccess(status)
@@ -109,11 +109,10 @@ export const App = Html.component({
       h.header.class("topbar").children(
         h.div.class("brand").children(
           h.svg.attrs({ viewBox: "0 0 32 32", width: "22", height: "22", "aria-hidden": "true" }).children(
-            h.ellipse.attrs({ cx: "16", cy: "25", rx: "12", ry: "5" }),
-            h.ellipse.attrs({ cx: "16", cy: "16", rx: "9", ry: "4.2" }),
-            h.ellipse.attrs({ cx: "16", cy: "8.5", rx: "6", ry: "3.6" })
+            // The Gizmo mark: an eight-tooth gear with an open hub.
+            h.path.attrs({ "fill-rule": "evenodd", d: "M13.81 5.02 L14.24 1.10 L17.76 1.10 L18.19 5.02 L22.22 6.69 L25.29 4.22 L27.78 6.71 L25.31 9.78 L26.98 13.81 L30.90 14.24 L30.90 17.76 L26.98 18.19 L25.31 22.22 L27.78 25.29 L25.29 27.78 L22.22 25.31 L18.19 26.98 L17.76 30.90 L14.24 30.90 L13.81 26.98 L9.78 25.31 L6.71 27.78 L4.22 25.29 L6.69 22.22 L5.02 18.19 L1.10 17.76 L1.10 14.24 L5.02 13.81 L6.69 9.78 L4.22 6.71 L6.71 4.22 L9.78 6.69 Z M16 11.2 A4.8 4.8 0 1 0 16 20.8 A4.8 4.8 0 1 0 16 11.2 Z" })
           ),
-          h.span.children("Cairn")
+          h.span.children("Gizmo")
         ),
         h.span.class("model mono").children(
           online ? status.value.model : AsyncResult.isFailure(status) ? "offline" : "…"

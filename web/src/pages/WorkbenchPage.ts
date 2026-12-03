@@ -1,7 +1,7 @@
 // Workbench: paste anything, save it to the graph, or run an action on it.
 import { ActionName, Answer, ApiError, EventsTag, postJson } from "#domain/Api"
 import { ACTIONS, clip, clock, suggestAction } from "#domain/format"
-import { GetTimeline } from "#queries/Cairn"
+import { GetTimeline } from "#queries/Gizmo"
 import { AnswerView, ErrorNote } from "#components/Views"
 import { Command, Component, UiSchema } from "@effect/ui"
 import { Button } from "@effect/ui-kit"
@@ -29,7 +29,7 @@ export const WorkbenchPageMessage = UiSchema.TaggedEnum({
   FailedEnrich: { reason: Schema.String }
 })
 
-export class RunAction extends Command.Service<RunAction>()("cairn/RunAction", {
+export class RunAction extends Command.Service<RunAction>()("gizmo/RunAction", {
   args: { action: ActionName, text: Schema.String },
   success: WorkbenchPageMessage,
   mode: "switch",
@@ -45,7 +45,7 @@ export class RunAction extends Command.Service<RunAction>()("cairn/RunAction", {
   )
 }
 
-export class SaveNote extends Command.Service<SaveNote>()("cairn/SaveNote", {
+export class SaveNote extends Command.Service<SaveNote>()("gizmo/SaveNote", {
   args: { text: Schema.String, pinned: Schema.Boolean },
   success: WorkbenchPageMessage,
   mode: "queue",
@@ -61,7 +61,7 @@ export class SaveNote extends Command.Service<SaveNote>()("cairn/SaveNote", {
   )
 }
 
-export class EnrichNote extends Command.Service<EnrichNote>()("cairn/EnrichNote", {
+export class EnrichNote extends Command.Service<EnrichNote>()("gizmo/EnrichNote", {
   args: { id: Schema.Number },
   success: WorkbenchPageMessage,
   invalidates: () => [EventsTag]
@@ -164,7 +164,7 @@ export const WorkbenchPage = WorkbenchPageDef.make({
         h.div.class("hero-text").children(
           h.h1("Workbench"),
           h.p.class("lede").children(
-            "Paste code, a stack trace, a diff or meeting notes. Save it into your graph, or hand it to Cairn with what you've had open for the last half hour as context."
+            "Paste code, a stack trace, a diff or meeting notes. Save it into your graph, or hand it to Gizmo with what you've had open for the last half hour as context."
           )
         ),
         ArtSlot(h, "workbench", { width: 340, height: 190, className: "hero-art" })

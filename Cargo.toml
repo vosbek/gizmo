@@ -1,5 +1,5 @@
 [package]
-name = "cairn"
+name = "gizmo"
 version = "0.1.0"
 edition = "2021"
 description = "Always-on local work companion: captures what you do on Windows, builds a knowledge graph, and helps you think and code."

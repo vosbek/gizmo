@@ -1,24 +1,25 @@
-/* Cairn — a quiet, dense, light UI. White, blue, gray, black.
-   Type does the work; color only means something (blue = yours/action, black = meetings/apps). */
+/* Gizmo — a quiet, dense, light UI in the Nationwide documentation palette.
+   Same tokens as the QCon write-ups: white paper, blue, grays, ink. Type does the work;
+   color only means something (blue = yours/action, ink = meetings/apps). */
 
 :root {
-  --bg: #ffffff;
-  --surface: #f6f7f9;
-  --line: #e1e4e8;
-  --line-strong: #c9ced5;
-  --ink: #16181b;
-  --ink-2: #464c55;
-  --ink-3: #7b828c;
+  --bg: #ffffff;          /* paper */
+  --surface: #f3f5f8;     /* wash */
+  --line: #d8dde4;        /* rule */
+  --line-strong: #b9c1cc;
+  --ink: #15191f;
+  --ink-2: #3a414b;
+  --ink-3: #5a6370;       /* muted */
   --blue: #1c57a5;
-  --blue-ink: #0b3a75;
-  --blue-wash: #eaf1fb;
-  --blue-light: #8fb3e0;
-  --gray-seg: #c3c8cf;
-  --danger: #a3261b;
-  --r: 6px;
-  --sans: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
-  --display: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
-  --mono: "Cascadia Code", "Cascadia Mono", Consolas, ui-monospace, monospace;
+  --blue-ink: #0d2f63;    /* blue-deep */
+  --blue-wash: #e8eff9;   /* blue-tint */
+  --blue-light: #8fb0dc;
+  --gray-seg: #c3cad3;
+  --danger: #0d2f63;
+  --r: 4px;
+  --sans: "IBM Plex Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --display: "Source Serif 4", Georgia, "Times New Roman", serif;
+  --mono: "IBM Plex Mono", "Cascadia Mono", Consolas, ui-monospace, monospace;
   color-scheme: light;
 }
 
@@ -30,7 +31,7 @@ kbd { font: 11px/1 var(--mono); border: 1px solid var(--line-strong); border-bot
 .mono { font-family: var(--mono); font-size: 12.5px; }
 .muted { color: var(--ink-3); }
 .small { font-size: 12.5px; }
-.error { color: var(--danger); background: #fdf1f0; border: 1px solid #f3cbc7; border-radius: var(--r); padding: 8px 12px; }
+.error { color: var(--ink); background: var(--surface); border: 1px solid var(--line-strong); font-weight: 500; border-radius: var(--r); padding: 8px 12px; }
 :focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 
 /* ---------- shell ---------- */

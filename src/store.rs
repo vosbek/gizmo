@@ -633,13 +633,13 @@ mod tests {
             .insert_event(
                 "focus",
                 "code.exe",
-                "main.rs - cairn - Visual Studio Code",
+                "main.rs - gizmo - Visual Studio Code",
                 "",
                 0,
             )
             .unwrap();
         let ents = vec![
-            Entity::new("repo", "cairn"),
+            Entity::new("repo", "gizmo"),
             Entity::new("file", "main.rs"),
             Entity::new("app", "code.exe"),
         ];
@@ -648,7 +648,7 @@ mod tests {
         let g = s.graph(0, 50).unwrap();
         assert_eq!(g.nodes.len(), 3);
         assert_eq!(g.edges.len(), 3); // 3 choose 2
-        let hits = s.search("cairn", 10).unwrap();
+        let hits = s.search("gizmo", 10).unwrap();
         assert_eq!(hits.len(), 1);
         let (nb, evs) = s.node_context(ids[0], 10).unwrap();
         assert_eq!(nb.len(), 2);

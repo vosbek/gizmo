@@ -362,7 +362,7 @@ fn finish(
     let cap = budget * 4; // ~4 chars per token
     let _ = writeln!(
         md,
-        "# Context from Cairn\n- **Task:** {}\n- **Repo:** {}\n\n_Picked from this engineer's recent activity and the local code index. Call relationships are name-based and approximate._\n",
+        "# Context from Gizmo\n- **Task:** {}\n- **Repo:** {}\n\n_Picked from this engineer's recent activity and the local code index. Call relationships are name-based and approximate._\n",
         oneline(req.task, 200),
         repo.as_ref().map(|r| format!("{} ({})", r.name, r.root)).unwrap_or_else(|| "none indexed yet".into())
     );
@@ -501,7 +501,7 @@ fn finish(
     }
 
     if items.is_empty() {
-        md.push_str("Nothing in Cairn's history or code index matches this yet.\n");
+        md.push_str("Nothing in Gizmo's history or code index matches this yet.\n");
     }
     let tokens = md.len() / 4;
     let id = store.with_conn(|c| {

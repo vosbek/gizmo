@@ -25,9 +25,9 @@ fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "cairn=info".into()),
+                .unwrap_or_else(|_| "gizmo=info".into()),
         )
-        .with_writer(std::io::stderr) // stdout belongs to MCP when running `cairn mcp`
+        .with_writer(std::io::stderr) // stdout belongs to MCP when running `gizmo mcp`
         .init();
 
     let args: Vec<String> = std::env::args().collect();
@@ -50,7 +50,7 @@ fn main() -> Result<()> {
     if args.iter().any(|a| a == "--install-autostart") {
         return install_autostart();
     }
-    // Subcommands that talk to an already-running Cairn.
+    // Subcommands that talk to an already-running Gizmo.
     match args.get(1).map(String::as_str) {
         Some("mcp") | Some("commit") | Some("agent-hook") | Some("index") => {
             let port = config::Config::load_or_create(&paths.config_file)?.port;
@@ -136,7 +136,7 @@ fn main() -> Result<()> {
     let paused = Arc::new(AtomicBool::new(false));
     let store = if demo_mode {
         // Separate database, never captures: safe to show anyone.
-        let store = store::Store::open(&paths.db_file.with_file_name("cairn-demo.db"))?;
+        let store = store::Store::open(&paths.db_file.with_file_name("gizmo-demo.db"))?;
         demo::seed(&store)?;
         paused.store(true, std::sync::atomic::Ordering::Relaxed);
         tracing::info!("demo mode: fictional data, capture off");
@@ -159,7 +159,7 @@ fn main() -> Result<()> {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .max_blocking_threads(4)
-        .thread_name("cairn-rt")
+        .thread_name("gizmo-rt")
         .enable_all()
         .build()?;
     let llm: Arc<dyn llm::Llm> = match rt.block_on(llm::build(&cfg.llm)) {
@@ -204,7 +204,7 @@ fn main() -> Result<()> {
             tracing::error!("server stopped: {e}");
         }
     });
-    tracing::info!("Cairn is up at {url}");
+    tracing::info!("Gizmo is up at {url}");
 
     let open_now = args.iter().any(|a| a == "--open");
 
@@ -255,31 +255,31 @@ fn attach_console() {
     }
 }
 
-const HOOK_HELP: &str = "cairn hook <command> [--project]
+const HOOK_HELP: &str = "gizmo hook <command> [--project]
 
   install          post-commit hook in the current git repo
   install-claude   Claude Code   ~/.claude/settings.json      (--project: .claude/settings.json)
   install-codex    Codex CLI     ~/.codex/hooks.json + MCP     (--project: .codex/hooks.json)
-  install-copilot  Copilot       ~/.copilot/hooks/cairn.json   (--project: .github/hooks/cairn.json)
+  install-copilot  Copilot       ~/.copilot/hooks/gizmo.json   (--project: .github/hooks/gizmo.json)
   install-agents   all three";
 
-const HELP: &str = "cairn — always-on work companion
+const HELP: &str = "gizmo — always-on work companion
 
 USAGE
-  cairn                      run (tray + capture + UI on http://127.0.0.1:7878)
+  gizmo                      run (tray + capture + UI on http://127.0.0.1:7878)
                              hotkeys ([hotkeys] in config): Ctrl+Alt+Space open, Ctrl+Alt+K stash clipboard
-  cairn --open               run and open the UI
-  cairn --demo --open        try it on two fictional days (separate db, no capture)
-  cairn --paths              print config and database locations
-  cairn --install-autostart  start at login (per-user)
-  cairn index [path]         index a repo for context packs (any path inside it)
-  cairn hook install         add a post-commit hook to the current git repo
-  cairn hook install-agents  context hooks for Claude Code, Codex CLI and Copilot (add --project for repo-level)
-  cairn commit               send HEAD to Cairn (what the hook runs)
-  cairn mcp                  MCP server over stdio for Claude Code:
-                               claude mcp add cairn -- <path-to>/cairn.exe mcp";
+  gizmo --open               run and open the UI
+  gizmo --demo --open        try it on two fictional days (separate db, no capture)
+  gizmo --paths              print config and database locations
+  gizmo --install-autostart  start at login (per-user)
+  gizmo index [path]         index a repo for context packs (any path inside it)
+  gizmo hook install         add a post-commit hook to the current git repo
+  gizmo hook install-agents  context hooks for Claude Code, Codex CLI and Copilot (add --project for repo-level)
+  gizmo commit               send HEAD to Gizmo (what the hook runs)
+  gizmo mcp                  MCP server over stdio for Claude Code:
+                               claude mcp add gizmo -- <path-to>/gizmo.exe mcp";
 
-/// Start Cairn at login (per-user Run key; no admin needed).
+/// Start Gizmo at login (per-user Run key; no admin needed).
 fn install_autostart() -> Result<()> {
     #[cfg(windows)]
     {
@@ -289,7 +289,7 @@ fn install_autostart() -> Result<()> {
                 "add",
                 r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
                 "/v",
-                "Cairn",
+                "Gizmo",
                 "/t",
                 "REG_SZ",
                 "/d",

@@ -838,53 +838,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cairn"
-version = "0.1.0"
-dependencies = [
- "active-win-pos-rs",
- "anyhow",
- "arboard",
- "async-trait",
- "aws-config",
- "aws-sdk-bedrockruntime",
- "aws-smithy-types",
- "axum",
- "candle-core",
- "candle-transformers",
- "chrono",
- "directories",
- "global-hotkey",
- "ignore",
- "once_cell",
- "regex",
- "reqwest",
- "rusqlite",
- "serde",
- "serde_json",
- "streaming-iterator",
- "tao",
- "tempfile",
- "tokenizers",
- "tokio",
- "toml 0.9.12+spec-1.1.0",
- "tracing",
- "tracing-subscriber",
- "tray-icon",
- "tree-sitter",
- "tree-sitter-c-sharp",
- "tree-sitter-go",
- "tree-sitter-java",
- "tree-sitter-javascript",
- "tree-sitter-python",
- "tree-sitter-rust",
- "tree-sitter-typescript",
- "url",
- "webbrowser",
- "windows-sys 0.59.0",
- "wry",
-]
-
-[[package]]
 name = "cairo-rs"
 version = "0.22.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2187,6 +2140,53 @@ dependencies = [
  "libc",
  "system-deps 9.0.1",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "gizmo"
+version = "0.1.0"
+dependencies = [
+ "active-win-pos-rs",
+ "anyhow",
+ "arboard",
+ "async-trait",
+ "aws-config",
+ "aws-sdk-bedrockruntime",
+ "aws-smithy-types",
+ "axum",
+ "candle-core",
+ "candle-transformers",
+ "chrono",
+ "directories",
+ "global-hotkey",
+ "ignore",
+ "once_cell",
+ "regex",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "streaming-iterator",
+ "tao",
+ "tempfile",
+ "tokenizers",
+ "tokio",
+ "toml 0.9.12+spec-1.1.0",
+ "tracing",
+ "tracing-subscriber",
+ "tray-icon",
+ "tree-sitter",
+ "tree-sitter-c-sharp",
+ "tree-sitter-go",
+ "tree-sitter-java",
+ "tree-sitter-javascript",
+ "tree-sitter-python",
+ "tree-sitter-rust",
+ "tree-sitter-typescript",
+ "url",
+ "webbrowser",
+ "windows-sys 0.59.0",
+ "wry",
 ]
 
 [[package]]

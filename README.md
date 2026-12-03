@@ -1,39 +1,39 @@
-# Cairn
+# Gizmo
 
 An always-on Rust companion for your Windows workstation. It quietly records what you work on
 (the window in front, what you copy, what you commit, notes you paste in), builds a local
 knowledge graph from it, and gives you one place to pick up where you left off, ask about your
 own history, and run code actions on whatever you paste.
 
-It is also a **personal context engine** for coding agents. Cairn indexes the repos you work in,
+It is also a **personal context engine** for coding agents. Gizmo indexes the repos you work in,
 joins that code to what you've been doing (errors you hit, commits, decisions, attention), and
 hands Claude Code, GitHub Copilot and Codex CLI a ranked, budgeted context pack on every prompt,
 then measures whether the files the agent edited were in it.
 
-One `cairn.exe`. One SQLite file. A tray icon and a native window. The UI is built with [Effect UI](https://ui.effect.website).
+One `gizmo.exe`. One SQLite file. A tray icon and a native window. The UI is built with [Effect UI](https://ui.effect.website).
 Nothing leaves the machine unless you click an AI action.
 
 ![Today](docs/today.png)
 
 ## Morning install
 
-1. **Get the exe.** Push this repo to GitHub: the `build` workflow tests and builds `cairn.exe`
-   and `cairn-embedded.exe` on `windows-latest` (Actions → latest run → `cairn-windows`
+1. **Get the exe.** Push this repo to GitHub: the `build` workflow tests and builds `gizmo.exe`
+   and `gizmo-embedded.exe` on `windows-latest` (Actions → latest run → `gizmo-windows`
    artifact). Tag `v0.1.0` to attach them to a release. Or build locally with
    `cargo build --release` (rustup + VS Build Tools "Desktop development with C++").
-2. **Look around with fake data first:** `cairn.exe --demo --open`. That uses a separate
+2. **Look around with fake data first:** `gizmo.exe --demo --open`. That uses a separate
    database seeded with two fictional days, with capture off. Click through every page.
-3. **Point it at a model.** Run `cairn.exe --paths`, open the `config.toml` it prints, and set
+3. **Point it at a model.** Run `gizmo.exe --paths`, open the `config.toml` it prints, and set
    `[llm]` (see [Models](#models)). With no model, capture, the timeline, graph and search still work.
-4. **Run it for real:** `cairn.exe --open`, then `cairn.exe --install-autostart` so it starts at login.
-5. **Connect your coding agents:** `cairn.exe hook install-agents` writes hooks for Claude Code,
+4. **Run it for real:** `gizmo.exe --open`, then `gizmo.exe --install-autostart` so it starts at login.
+5. **Connect your coding agents:** `gizmo.exe hook install-agents` writes hooks for Claude Code,
    Codex CLI and Copilot (your user settings; add `--project` for repo-level files you can commit).
-   Optionally also `claude mcp add cairn -- "C:\path\to\cairn.exe" mcp` for the on-demand tools.
-6. **Capture commits:** in each repo you care about, `cairn.exe hook install`.
+   Optionally also `claude mcp add gizmo -- "C:\path\to\gizmo.exe" mcp` for the on-demand tools.
+6. **Capture commits:** in each repo you care about, `gizmo.exe hook install`.
 7. **Generate the art** (optional): `cd web && pnpm install && pnpm art && pnpm build`, then rebuild the exe.
    See [Art](#art).
 
-`Ctrl+Alt+Space` opens Cairn from anywhere. `Ctrl+Alt+K` stashes the clipboard as a pinned note.
+`Ctrl+Alt+Space` opens Gizmo from anywhere. `Ctrl+Alt+K` stashes the clipboard as a pinned note.
 Both are configurable under `[hotkeys]` and chosen to avoid VS Code, IntelliJ and Office bindings.
 
 ## What's in it
@@ -44,7 +44,7 @@ Both are configurable under `[hotkeys]` and chosen to avoid VS Code, IntelliJ an
 | **Workbench** | Paste anything. Save it as a note, or run Explain / Review / Write tests / Diagnose / Refactor / Summarize / Commit message / Jira story. It recognizes stack traces, diffs and code and suggests the action (`Ctrl+Enter` runs it). Actions get what you had open in the last 30 minutes as context. It offers your latest clipboard capture with one click. Saved notes can be enriched with AI-extracted topics, people, systems and decisions. |
 | **Ask** | Questions over your own history, answered from what was captured, with citations you can open. |
 | **Context** | The context engine: indexed repos, a "Build a pack" box that shows exactly what an agent would receive for a task, recent packs, and **Is it helping?**: packs served, and what share of the files agents edited were in a pack first, per agent. |
-| **Graph** | A live force layout of repos, files, tickets, PRs, errors, Teams/Outlook threads, pages and topics. Size is minutes of attention. Click a node for neighbors and recent mentions, then **Ask Cairn about this**. Drag to rearrange. |
+| **Graph** | A live force layout of repos, files, tickets, PRs, errors, Teams/Outlook threads, pages and topics. Size is minutes of attention. Click a node for neighbors and recent mentions, then **Ask Gizmo about this**. Drag to rearrange. |
 | **Search** | Full text over every capture, plus matching graph nodes. `#123` opens one capture. |
 
 Everything links: a thread chip on Today opens it in the Graph, a node asks a question,
@@ -88,8 +88,8 @@ tied to where you copied it). A repo from git (`acme/claims-api`) and from a VS 
 **Code index.** Java, C#, TypeScript/TSX, JavaScript, Python, Go and Rust are parsed with
 tree-sitter into classes, methods and functions (with signatures and line ranges) and call sites.
 Repos are discovered automatically: when an agent hook fires in a folder, or a commit hook runs,
-Cairn registers that repo and indexes it in the background (incremental by mtime, respects
-`.gitignore`). `cairn index <path>` or the Context page adds one by hand. Git history is mined for
+Gizmo registers that repo and indexes it in the background (incremental by mtime, respects
+`.gitignore`). `gizmo index <path>` or the Context page adds one by hand. Git history is mined for
 files that change together.
 
 **The join.** A stack trace in a clip or note (`at ClaimService.load(ClaimService.java:88)`,
@@ -102,17 +102,17 @@ attention (decays over ~12h), git co-change with the seeds, and callers/callees 
 so approximate; SCIP import is the planned upgrade). The pack includes full code for the top
 methods, signatures for the next ones, related history, and a one-line reason for every item.
 
-**Hooks.** `cairn agent-hook <agent> <event>` is the single handler all three tools call:
+**Hooks.** `gizmo agent-hook <agent> <event>` is the single handler all three tools call:
 
 | Tool | Installed to | On session start | On each prompt | After an edit |
 |---|---|---|---|---|
 | Claude Code | `~/.claude/settings.json` | primer pack (~700 tokens) | task pack (`prompt_budget_tokens`, default 1800) | records the file |
 | Codex CLI | `~/.codex/hooks.json` (+ MCP in `config.toml`) | same | same | records `apply_patch` files |
-| Copilot (VS Code agent, CLI) | `~/.copilot/hooks/cairn.json` | same | same (where Copilot honors it) | records the file |
+| Copilot (VS Code agent, CLI) | `~/.copilot/hooks/gizmo.json` | same | same (where Copilot honors it) | records the file |
 
-Hooks time out after 10 seconds and print nothing if Cairn isn't running, so they never block an
+Hooks time out after 10 seconds and print nothing if Gizmo isn't running, so they never block an
 agent. Re-running the installer updates the exe path and leaves your other hooks alone; the first
-run backs up the original file as `*.cairn-bak`.
+run backs up the original file as `*.gizmo-bak`.
 
 **Is it helping?** Every pack records the files it contained; every agent edit records whether
 that file was in a pack earlier in the same session. The Context page reports the hit rate per
@@ -120,15 +120,15 @@ agent. That's the evidence for whether personal context improves agent work.
 
 ### Claude Code integration (MCP)
 
-`cairn.exe mcp` is a stdio MCP server that talks to the running Cairn. Tools:
+`gizmo.exe mcp` is a stdio MCP server that talks to the running Gizmo. Tools:
 
 | Tool | Use |
 |---|---|
-| `cairn_context` | A ranked context pack for a task, with code and reasons |
-| `cairn_recent_context` | What the user's been doing for the last N hours: focus stats, most-touched entities, timeline with clips and notes |
-| `cairn_search` | Full-text search over everything captured |
-| `cairn_entity` | Everything connected to a repo, file, ticket, error or person |
-| `cairn_save_note` | Log a decision or session summary into the timeline (only when asked) |
+| `gizmo_context` | A ranked context pack for a task, with code and reasons |
+| `gizmo_recent_context` | What the user's been doing for the last N hours: focus stats, most-touched entities, timeline with clips and notes |
+| `gizmo_search` | Full-text search over everything captured |
+| `gizmo_entity` | Everything connected to a repo, file, ticket, error or person |
+| `gizmo_save_note` | Log a decision or session summary into the timeline (only when asked) |
 
 So "fix the error I hit in claims-intake-api this morning" works without pasting anything.
 
@@ -143,9 +143,9 @@ repointed without touching the app.
 
 ```powershell
 aws bedrock create-inference-profile `
-  --inference-profile-name cairn-$env:USERNAME `
+  --inference-profile-name gizmo-$env:USERNAME `
   --model-source '{"copyFrom":"arn:aws:bedrock:us-east-1::foundation-model/<model-id>"}' `
-  --tags '[{"key":"app","value":"cairn"},{"key":"team","value":"devxp"}]'
+  --tags '[{"key":"app","value":"gizmo"},{"key":"team","value":"devxp"}]'
 ```
 
 ```toml
@@ -184,7 +184,7 @@ model = "qwen2.5-coder-1.5b-instruct"
 ### Embedded in Rust (`embedded`)
 
 The model runs inside the exe via [candle](https://github.com/huggingface/candle): no Python, no
-sidecar. It loads on first use and runs on CPU. Use `cairn-embedded.exe` from CI, or
+sidecar. It loads on first use and runs on CPU. Use `gizmo-embedded.exe` from CI, or
 `cargo build --release --features embedded`.
 
 ```toml
@@ -215,9 +215,9 @@ pnpm build                # bake the images into ui/dist/index.html, then cargo 
 ```
 
 Images land in `web/src/art/generated/` and are inlined into the single HTML file the exe embeds.
-Until a slot has an image, it draws generative art with Effect UI's Canvas instead: a cairn of
-ink-and-wash stones built from your real work, one stone per thread, sized by attention, over
-faint topographic contours. On Today, that cairn is yesterday's work.
+Until a slot has an image, it draws generative art with Effect UI's Canvas instead: a drafted
+gear train built from your real work, one gear per thread, sized by attention, on a faint
+drafting grid. On Today, the train is yesterday's work, so it changes every day and needs no network.
 
 ## Privacy and governance
 
@@ -231,19 +231,19 @@ Conservative defaults, because this is a workstation monitor at an insurer:
   Add patterns for policy or claim numbers.
 - **Models are called only when you click.** `auto_enrich = false`.
 - **Local-only API** on `127.0.0.1` with a Host-header check (blocks DNS rebinding) and JSON-only
-  POSTs, which other websites can't send without a CORS preflight Cairn never answers.
+  POSTs, which other websites can't send without a CORS preflight Gizmo never answers.
 - **Pause** from the header switch or the tray. Delete any capture from any list.
 - **Code stays local.** The index stores symbol names, signatures and line ranges in the local
   SQLite file; code bodies are read from disk only when a pack is built, and only go to the agent
   you are already using in that repo.
 
-Run clipboard capture past InfoSec before sharing Cairn beyond yourself.
+Run clipboard capture past InfoSec before sharing Gizmo beyond yourself.
 
 ## Architecture
 
 ### Staying light
 
-Cairn runs all day, so the background process does as little as it can:
+Gizmo runs all day, so the background process does as little as it can:
 
 - **No web engine in the background.** The tray, hotkeys, capture loop and API are one small
   process. The UI opens in a native window (Windows' built-in WebView2) that runs as a *separate*
@@ -251,13 +251,13 @@ Cairn runs all day, so the background process does as little as it can:
 - **Two worker threads.** The async runtime is capped at 2 workers and 4 blocking threads.
 - **No model calls while capturing.** Capture is a title/clipboard poll every 1.5s plus regex
   extraction. Models run only when you ask for something.
-- **Measured, not claimed.** Every CI run on `windows-latest` starts `cairn.exe --demo`, opens and
+- **Measured, not claimed.** Every CI run on `windows-latest` starts `gizmo.exe --demo`, opens and
   closes the window, and writes background working set, private bytes, thread count and window
   memory to the run summary.
 
 
 ```
-┌──────────────────────────── cairn.exe ─────────────────────────────┐
+┌──────────────────────────── gizmo.exe ─────────────────────────────┐
 │ capture thread (1.5s)            tokio runtime                     │
 │  window · clipboard · idle        axum on 127.0.0.1:7878            │
 │  redact → extract → graph          ├─ UI (Effect UI, embedded)     │
@@ -266,11 +266,11 @@ Cairn runs all day, so the background process does as little as it can:
 │   SQLite (WAL): events · nodes · edges · FTS5 · embeddings         │
 │ main thread: tray + global hotkeys (tao event loop)                │
 └────────────────────────────────────────────────────────────────────┘
-  cairn window        the UI: a native window (WebView2 via wry), its own
+  gizmo window        the UI: a native window (WebView2 via wry), its own
                       process, started from the tray or hotkey, gone on close
-  cairn mcp           stdio MCP server → localhost API
-  cairn commit        post-commit hook → localhost API
-  cairn agent-hook    Claude Code / Copilot / Codex hooks → localhost API
+  gizmo mcp           stdio MCP server → localhost API
+  gizmo commit        post-commit hook → localhost API
+  gizmo agent-hook    Claude Code / Copilot / Codex hooks → localhost API
 ```
 
 ```
@@ -298,7 +298,7 @@ on animation frames and drawn with Effect UI's `Canvas`.
 ```powershell
 cd web
 pnpm install          # Effect UI is installed from pkg.pr.new snapshots pinned to one commit
-pnpm dev              # http://localhost:5173, proxies /api to a running cairn.exe
+pnpm dev              # http://localhost:5173, proxies /api to a running gizmo.exe
 pnpm build            # type-check, then write ../ui/dist/index.html (commit it)
 ```
 
@@ -315,17 +315,17 @@ and an end-to-end context pack built from a real temporary git repo.
 ## CLI
 
 ```
-cairn                      run (tray + capture + UI)
-cairn --open               run and open the UI
-cairn --demo --open        fictional data, separate db, no capture
-cairn --paths              config and database locations
-cairn --install-autostart  start at login (HKCU Run key, no admin)
-cairn index [path]         index a repo for context packs
-cairn hook install         post-commit hook in the current repo
-cairn hook install-agents  hooks for Claude Code, Codex CLI and Copilot (--project for repo files)
-cairn hook install-claude | install-codex | install-copilot
-cairn mcp                  MCP server over stdio
-cairn window --url <url>   just the window (the tray starts this for you)
+gizmo                      run (tray + capture + UI)
+gizmo --open               run and open the UI
+gizmo --demo --open        fictional data, separate db, no capture
+gizmo --paths              config and database locations
+gizmo --install-autostart  start at login (HKCU Run key, no admin)
+gizmo index [path]         index a repo for context packs
+gizmo hook install         post-commit hook in the current repo
+gizmo hook install-agents  hooks for Claude Code, Codex CLI and Copilot (--project for repo files)
+gizmo hook install-claude | install-codex | install-copilot
+gizmo mcp                  MCP server over stdio
+gizmo window --url <url>   just the window (the tray starts this for you)
 ```
 
 ## Next

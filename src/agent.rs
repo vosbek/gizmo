@@ -1,13 +1,13 @@
 //! Coding-agent integration: Claude Code, GitHub Copilot (VS Code / CLI) and Codex CLI.
 //!
-//! One handler, `cairn agent-hook <agent> <event>`, is installed into each tool's hook config.
+//! One handler, `gizmo agent-hook <agent> <event>`, is installed into each tool's hook config.
 //! It reads the event JSON on stdin (snake_case or camelCase), forwards it to the running
-//! Cairn, and prints context back in the format that tool expects:
+//! Gizmo, and prints context back in the format that tool expects:
 //!   claude, codex  {"hookSpecificOutput": {"hookEventName": E, "additionalContext": "…"}}
 //!   copilot        {"additionalContext": "…"}
-//! If Cairn isn't running, the hook prints nothing and exits 0, so it never blocks the agent.
+//! If Gizmo isn't running, the hook prints nothing and exits 0, so it never blocks the agent.
 //!
-//! Cairn records which packs it served and which files the agent then edited; the hit rate
+//! Gizmo records which packs it served and which files the agent then edited; the hit rate
 //! (edited files that were in a pack this session) is the measure of whether context helps.
 
 use anyhow::{Context, Result};
@@ -279,7 +279,7 @@ pub async fn run_hook(port: u16, agent: &str, event: &str) -> Result<()> {
     .await;
     let context = match resp {
         Ok(Ok(v)) => v["context"].as_str().unwrap_or_default().to_string(),
-        _ => String::new(), // Cairn not running or slow: stay out of the way
+        _ => String::new(), // Gizmo not running or slow: stay out of the way
     };
     if context.trim().is_empty() {
         return Ok(());
@@ -308,7 +308,7 @@ fn home() -> Result<PathBuf> {
         .context("no home directory")
 }
 
-/// Unquoted when possible: `"C:/x/cairn.exe" args` is valid in bash and cmd but not PowerShell.
+/// Unquoted when possible: `"C:/x/gizmo.exe" args` is valid in bash and cmd but not PowerShell.
 fn hook_cmd(exe: &str, agent: &str, event: &str) -> String {
     if exe.contains(' ') {
         format!("\"{exe}\" agent-hook {agent} {event}")
@@ -330,7 +330,7 @@ fn merge_event(
     let Some(arr) = groups.as_array_mut() else {
         return;
     };
-    // Drop any earlier Cairn entry so re-installing updates the exe path.
+    // Drop any earlier Gizmo entry so re-installing updates the exe path.
     for g in arr.iter_mut() {
         if let Some(hs) = g.get_mut("hooks").and_then(|h| h.as_array_mut()) {
             hs.retain(|h| {
@@ -358,7 +358,7 @@ fn write_json_with_backup(path: &Path, value: &Value) -> Result<()> {
         std::fs::create_dir_all(dir)?;
     }
     if path.exists() {
-        let bak = path.with_extension("json.cairn-bak");
+        let bak = path.with_extension("json.gizmo-bak");
         if !bak.exists() {
             std::fs::copy(path, &bak)?;
         }
@@ -473,8 +473,8 @@ pub fn install_codex(project: bool) -> Result<Vec<PathBuf>> {
     if !project {
         let cfg = base.join("config.toml");
         let existing = std::fs::read_to_string(&cfg).unwrap_or_default();
-        if !existing.contains("[mcp_servers.cairn]") {
-            let block = format!("\n[mcp_servers.cairn]\ncommand = \"{exe}\"\nargs = [\"mcp\"]\n");
+        if !existing.contains("[mcp_servers.gizmo]") {
+            let block = format!("\n[mcp_servers.gizmo]\ncommand = \"{exe}\"\nargs = [\"mcp\"]\n");
             std::fs::write(&cfg, existing + &block)?;
             written.push(cfg);
         }
@@ -482,14 +482,16 @@ pub fn install_codex(project: bool) -> Result<Vec<PathBuf>> {
     Ok(written)
 }
 
-/// GitHub Copilot (VS Code agent mode, Copilot CLI): ~/.copilot/hooks/cairn.json
-/// (or .github/hooks/cairn.json with --project).
+/// GitHub Copilot (VS Code agent mode, Copilot CLI): ~/.copilot/hooks/gizmo.json
+/// (or .github/hooks/gizmo.json with --project).
 pub fn install_copilot(project: bool) -> Result<PathBuf> {
     let path = if project {
-        PathBuf::from(".github/hooks/cairn.json")
+        PathBuf::from(".github/hooks/gizmo.json")
     } else {
-        home()?.join(".copilot/hooks/cairn.json")
+        home()?.join(".copilot/hooks/gizmo.json")
     };
+    // Gizmo used to be called Cairn; its hook file would run a second, stale copy.
+    let _ = std::fs::remove_file(path.with_file_name("cairn.json"));
     let exe = exe_path()?;
     let entry = |event: &str| {
         json!([{
@@ -546,17 +548,17 @@ mod tests {
     }
 
     #[test]
-    fn merge_replaces_old_cairn_entries_and_keeps_others() {
+    fn merge_replaces_old_gizmo_entries_and_keeps_others() {
         let mut v = json!({"hooks": {"PostToolUse": [
             {"matcher": "Edit", "hooks": [{"type": "command", "command": "lint.sh"}]},
-            {"hooks": [{"type": "command", "command": "\"/old/cairn.exe\" agent-hook claude PostToolUse"}]}
+            {"hooks": [{"type": "command", "command": "\"/old/gizmo.exe\" agent-hook claude PostToolUse"}]}
         ]}});
         let hooks = v["hooks"].as_object_mut().unwrap();
         merge_event(
             hooks,
             "PostToolUse",
             Some("Edit|Write"),
-            "/new/cairn.exe agent-hook claude PostToolUse",
+            "/new/gizmo.exe agent-hook claude PostToolUse",
             5,
             None,
         );

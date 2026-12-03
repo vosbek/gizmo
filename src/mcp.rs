@@ -1,8 +1,8 @@
-//! `cairn mcp`: a stdio MCP server so Claude Code (or any MCP client) can ask
-//! Cairn what you've been working on. It proxies to the running Cairn instance
+//! `gizmo mcp`: a stdio MCP server so Claude Code (or any MCP client) can ask
+//! Gizmo what you've been working on. It proxies to the running Gizmo instance
 //! over localhost, so capture keeps running in one place.
 //!
-//!   claude mcp add cairn -- "C:\path\to\cairn.exe" mcp
+//!   claude mcp add gizmo -- "C:\path\to\gizmo.exe" mcp
 
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
@@ -34,7 +34,7 @@ impl Client {
             .send()
             .await
             .context(
-                "Cairn isn't running. Start cairn.exe (it lives in the tray) and try again.",
+                "Gizmo isn't running. Start gizmo.exe (it lives in the tray) and try again.",
             )?;
         Ok(r.error_for_status()?.json().await?)
     }
@@ -46,7 +46,7 @@ impl Client {
             .json(&body)
             .send()
             .await
-            .context("Cairn isn't running. Start cairn.exe and try again.")?;
+            .context("Gizmo isn't running. Start gizmo.exe and try again.")?;
         Ok(r.error_for_status()?.json().await?)
     }
 }
@@ -54,7 +54,7 @@ impl Client {
 fn tools() -> Value {
     json!([
         {
-            "name": "cairn_context",
+            "name": "gizmo_context",
             "description": "A ranked context pack for a coding task: the most relevant methods (with code), related errors, \
                             notes, commits and files, each with the reason it was picked. Ranking combines what the task names, \
                             stack traces the user hit, their recent attention, git co-change and call relationships. \
@@ -66,7 +66,7 @@ fn tools() -> Value {
             }}
         },
         {
-            "name": "cairn_recent_context",
+            "name": "gizmo_recent_context",
             "description": "What the user has been working on recently on this workstation: repos, files, tickets, errors, \
                             long focus spans, notes and clipboard snippets. Call this at the start of a task to pick up context \
                             the user didn't type, or when they say 'the thing I was just looking at'.",
@@ -75,15 +75,15 @@ fn tools() -> Value {
             }}
         },
         {
-            "name": "cairn_search",
-            "description": "Full-text search over everything Cairn captured: window titles, clipboard text, notes, commits and past \
+            "name": "gizmo_search",
+            "description": "Full-text search over everything Gizmo captured: window titles, clipboard text, notes, commits and past \
                             AI answers. Use for errors seen earlier, ticket keys, file names, decisions.",
             "inputSchema": {"type": "object", "required": ["query"], "properties": {
                 "query": {"type": "string"}
             }}
         },
         {
-            "name": "cairn_entity",
+            "name": "gizmo_entity",
             "description": "Everything connected to one thing in the user's knowledge graph (a repo, file, ticket, PR, error, \
                             person or topic): neighbors by strength and recent mentions.",
             "inputSchema": {"type": "object", "required": ["name"], "properties": {
@@ -91,8 +91,8 @@ fn tools() -> Value {
             }}
         },
         {
-            "name": "cairn_save_note",
-            "description": "Save a note into the user's Cairn timeline and graph, e.g. a decision made or a summary of work done \
+            "name": "gizmo_save_note",
+            "description": "Save a note into the user's Gizmo timeline and graph, e.g. a decision made or a summary of work done \
                             in this session. Only call when the user asks to remember or log something.",
             "inputSchema": {"type": "object", "required": ["text"], "properties": {
                 "text": {"type": "string"},
@@ -104,7 +104,7 @@ fn tools() -> Value {
 
 async fn call(client: &Client, name: &str, args: &Value) -> Result<String> {
     match name {
-        "cairn_context" => {
+        "gizmo_context" => {
             let mut body = json!({"task": args["task"].as_str().unwrap_or_default()});
             let cwd = args["cwd"].as_str().map(str::to_string).or_else(|| {
                 std::env::current_dir()
@@ -120,7 +120,7 @@ async fn call(client: &Client, name: &str, args: &Value) -> Result<String> {
             let pack = client.post("/api/context", body).await?;
             Ok(pack["markdown"].as_str().unwrap_or_default().to_string())
         }
-        "cairn_recent_context" => {
+        "gizmo_recent_context" => {
             let hours = args["hours"]
                 .as_f64()
                 .unwrap_or(4.0)
@@ -187,7 +187,7 @@ async fn call(client: &Client, name: &str, args: &Value) -> Result<String> {
             }
             Ok(s)
         }
-        "cairn_search" => {
+        "gizmo_search" => {
             let q = args["query"].as_str().unwrap_or_default();
             let r = client
                 .get(&format!("/api/search?q={}", urlencode(q)))
@@ -230,13 +230,13 @@ async fn call(client: &Client, name: &str, args: &Value) -> Result<String> {
                 s
             })
         }
-        "cairn_entity" => {
+        "gizmo_entity" => {
             let name = args["name"].as_str().unwrap_or_default();
             let r = client
                 .get(&format!("/api/search?q={}", urlencode(name)))
                 .await?;
             let Some(node) = r["nodes"].as_array().and_then(|a| a.first()).cloned() else {
-                return Ok(format!("No graph node matches '{name}'. Try cairn_search."));
+                return Ok(format!("No graph node matches '{name}'. Try gizmo_search."));
             };
             let c = client.get(&format!("/api/node/{}", node["id"])).await?;
             let mut s = format!(
@@ -264,7 +264,7 @@ async fn call(client: &Client, name: &str, args: &Value) -> Result<String> {
             }
             Ok(s)
         }
-        "cairn_save_note" => {
+        "gizmo_save_note" => {
             let text = args["text"].as_str().unwrap_or_default();
             if text.trim().is_empty() {
                 anyhow::bail!("text is empty");
@@ -311,8 +311,8 @@ pub async fn serve(port: u16) -> Result<()> {
             "initialize" => Ok(json!({
                 "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or(PROTOCOL),
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "cairn", "version": env!("CARGO_PKG_VERSION")},
-                "instructions": "Cairn records what this user works on (windows, clipboard, notes, commits) \
+                "serverInfo": {"name": "gizmo", "version": env!("CARGO_PKG_VERSION")},
+                "instructions": "Gizmo records what this user works on (windows, clipboard, notes, commits) \
                                  into a local knowledge graph. Use it to recover context the user didn't type."
             })),
             "ping" => Ok(json!({})),

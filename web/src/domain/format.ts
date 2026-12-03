@@ -24,7 +24,7 @@ export const greeting = (now: Date = new Date()): string => {
 }
 
 // Same heuristic as the Rust side: what's on the clipboard decides the
-// action Cairn suggests first.
+// action Gizmo suggests first.
 export const suggestAction = (text: string): ActionName | null => {
   const t = text.trim()
   if (t === "") return null
@@ -53,6 +53,6 @@ export const KIND_LABEL: Record<string, string> = {
   focus: "Window",
   clipboard: "Clip",
   note: "Note",
-  ai: "Cairn",
+  ai: "Gizmo",
   commit: "Commit"
 }
