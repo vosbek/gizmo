@@ -292,7 +292,40 @@ pub fn seed(store: &Store) -> Result<()> {
         false,
     )?;
 
-    let commit = |ts: i64, subject: &str, files: &[&str], repo: &str| -> Result<()> {
+    // An agent asked for a change, then edited the file: what `asked_for` links.
+    let agent = |ts: i64, name: &str, prompt: &str, file: &str| -> Result<()> {
+        if ts > now {
+            return Ok(());
+        }
+        let title = format!("Asked {name}: {prompt}");
+        let id = store.insert_event_at(ts, "agent", name, &title, prompt, 0)?;
+        store.link_event(id, &extract::from_text(prompt), 0.5)?;
+        let base = file.rsplit('/').next().unwrap_or(file);
+        let id = store.insert_event_at(
+            ts + 12 * 60_000,
+            "agent",
+            name,
+            &format!("{name} edited {file}"),
+            "",
+            0,
+        )?;
+        store.link_event(id, &[extract::Entity::new("file", base)], 0.5)?;
+        Ok(())
+    };
+    agent(
+        at(yesterday, 15, 20),
+        "Claude Code",
+        "CLM-482: why do intake retries double-post claims? Add an idempotency key filter.",
+        "src/main/java/com/acme/claims/intake/IdempotencyKeyFilter.java",
+    )?;
+    agent(
+        at(today, 9, 55),
+        "Codex",
+        "CLM-490: write a test that keys expire after 24h, not 1h",
+        "src/test/java/com/acme/claims/intake/RetryPolicyTest.java",
+    )?;
+
+    let commit = |ts: i64, sha: &str, subject: &str, files: &[&str], repo: &str| -> Result<()> {
         if ts > now {
             return Ok(());
         }
@@ -310,10 +343,12 @@ pub fn seed(store: &Store) -> Result<()> {
         );
         ents.extend(extract::from_text(subject));
         store.link_event(id, &ents, 1.0)?;
+        store.insert_commit(sha, id, repo, "main", ts)?;
         Ok(())
     };
     commit(
         at(yesterday, 16, 5),
+        "4be19a0",
         "fix(intake): guard retries with idempotency key (CLM-482)",
         &[
             "src/main/java/com/acme/claims/intake/RetryPolicy.java",
@@ -323,6 +358,7 @@ pub fn seed(store: &Store) -> Result<()> {
     )?;
     commit(
         at(today, 10, 20),
+        "91c07de",
         "test(intake): cover key expiry window (CLM-490)",
         &["src/test/java/com/acme/claims/intake/RetryPolicyTest.java"],
         "claims-intake-api",

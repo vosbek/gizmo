@@ -64,10 +64,17 @@ pub enum Rel {
     Touches,
     /// An error's stack frames resolve to a symbol.
     PointsAt,
+    /// Why links: a commit names a ticket (in its message or its branch).
+    Implements,
+    /// Why links: the prompt an agent was given just before it edited a file.
+    AskedFor,
+    /// Why links (probable): a note, conversation, meeting or document about the commit's
+    /// ticket or files in the days before it.
+    DecidedIn,
 }
 
 impl Rel {
-    pub const ALL: [Rel; 15] = [
+    pub const ALL: [Rel; 18] = [
         Rel::Mentions,
         Rel::PartOf,
         Rel::Anchors,
@@ -83,6 +90,9 @@ impl Rel {
         Rel::Modifies,
         Rel::Touches,
         Rel::PointsAt,
+        Rel::Implements,
+        Rel::AskedFor,
+        Rel::DecidedIn,
     ];
 
     pub fn name(self) -> &'static str {
@@ -102,6 +112,9 @@ impl Rel {
             Rel::Modifies => "modifies",
             Rel::Touches => "touches",
             Rel::PointsAt => "points_at",
+            Rel::Implements => "implements",
+            Rel::AskedFor => "asked_for",
+            Rel::DecidedIn => "decided_in",
         }
     }
 
@@ -135,6 +148,12 @@ impl Rel {
             (Rel::Modifies, false) => "Modified by",
             (Rel::Touches, _) => "Touches",
             (Rel::PointsAt, _) => "Points at",
+            (Rel::Implements, true) => "Implements",
+            (Rel::Implements, false) => "Implemented by",
+            (Rel::AskedFor, true) => "Asked for",
+            (Rel::AskedFor, false) => "Asked for in",
+            (Rel::DecidedIn, true) => "Decided in",
+            (Rel::DecidedIn, false) => "Led to",
         }
     }
 }
@@ -287,6 +306,9 @@ pub fn related(
                     Rel::Cochanges => q.cochanges(),
                     Rel::Modifies => q.modifies(),
                     Rel::Touches => q.touches(),
+                    Rel::Implements => q.implements(),
+                    Rel::AskedFor => q.asked_for(),
+                    Rel::DecidedIn => q.decided_in(),
                     Rel::PointsAt => Ok(vec![]),
                 }
             })?
@@ -1332,6 +1354,187 @@ impl Query<'_> {
     }
 }
 
+/// How far back a prompt can be from the edit it asked for.
+const ASKED_WINDOW_MS: i64 = 30 * 60_000;
+/// How far back a note or conversation can be from the commit it led to.
+const DECIDED_WINDOW_MS: i64 = 3 * 24 * 60 * 60_000;
+/// Kinds of node a decision is made in.
+const DECISION_KINDS: &str = "'conversation','meeting','document','page','design','decision'";
+
+/// A prompt or note capture drawn as a place of its own (`kind` "prompt" or "note").
+fn why_ref(kind: &str, id: i64, title: &str) -> NodeRef {
+    let label = match kind {
+        "prompt" => title.split_once(": ").map_or(title, |(_, t)| t),
+        _ => title,
+    }
+    .trim();
+    NodeRef {
+        kind: kind.into(),
+        key: format!("#{id}"),
+        label: if label.is_empty() {
+            format!("{kind} #{id}")
+        } else {
+            label.chars().take(140).collect()
+        },
+        id: None,
+    }
+}
+
+impl Query<'_> {
+    /// commit → the tickets it names; ticket → the commits that name it.
+    fn implements(&self) -> Result<Vec<Related>> {
+        let mut out = Vec::new();
+        match self.subject {
+            Subject::Commit(sha) => {
+                let Some(k) = commit_of(self.c, sha)? else {
+                    return Ok(out);
+                };
+                let mut st = self.c.prepare_cached(
+                    "SELECT n.id, n.kind, n.key, n.label FROM event_nodes en
+                     JOIN nodes n ON n.id = en.node_id AND n.kind = 'ticket'
+                     WHERE en.event_id = ?1 AND en.source = 'capture'
+                     ORDER BY n.key LIMIT ?2",
+                )?;
+                let mut rows = st.query(params![k.event_id, self.limit as i64])?;
+                while let Some(r) = rows.next()? {
+                    let evidence =
+                        vec![format!("commit {}", short(sha)), format!("#{}", k.event_id)];
+                    let mut rel = row(Rel::Implements, true, node_ref(r)?, 1, evidence);
+                    rel.last = k.ts;
+                    out.push(rel);
+                }
+            }
+            Subject::Node(id) if self.me.kind == "ticket" => {
+                let st = self.c.prepare_cached(
+                    "SELECT e.id, e.ts, e.title, k.sha FROM event_nodes en
+                     JOIN events e ON e.id = en.event_id AND e.kind = 'commit'
+                     JOIN commits k ON k.event_id = e.id
+                     WHERE en.node_id = ?1 AND en.source = 'capture'
+                     ORDER BY e.ts DESC, e.id DESC LIMIT ?2",
+                )?;
+                self.commits_into(st, *id, &mut out)?;
+            }
+            // A thread is a workstream: the commits on it are its implementation.
+            Subject::Thread(id) => {
+                let st = self.c.prepare_cached(
+                    "SELECT e.id, e.ts, e.title, k.sha FROM event_threads et
+                     JOIN events e ON e.id = et.event_id AND e.kind = 'commit'
+                     JOIN commits k ON k.event_id = e.id
+                     WHERE et.thread_id = ?1
+                     ORDER BY e.ts DESC, e.id DESC LIMIT ?2",
+                )?;
+                self.commits_into(st, *id, &mut out)?;
+            }
+            _ => {}
+        }
+        Ok(out)
+    }
+
+    /// (event id, ts, title, sha) rows as incoming `implements` rows.
+    fn commits_into(
+        &self,
+        mut st: rusqlite::CachedStatement<'_>,
+        id: i64,
+        out: &mut Vec<Related>,
+    ) -> Result<()> {
+        let mut rows = st.query(params![id, self.limit as i64])?;
+        while let Some(r) = rows.next()? {
+            let (event, title, sha): (i64, String, String) = (r.get(0)?, r.get(2)?, r.get(3)?);
+            let node = NodeRef {
+                kind: "commit".into(),
+                label: format!("{} {}", short(&sha), title).trim().to_string(),
+                key: sha.clone(),
+                id: None,
+            };
+            let evidence = vec![format!("commit {}", short(&sha)), format!("#{event}")];
+            let mut rel = row(Rel::Implements, false, node, 1, evidence);
+            rel.last = r.get(1)?;
+            out.push(rel);
+        }
+        Ok(())
+    }
+
+    /// prompt → file: for each agent edit of this file, the last prompt the same agent was
+    /// given in the half hour before it.
+    fn asked_for(&self) -> Result<Vec<Related>> {
+        let Some(id) = self.is_node("file") else {
+            return Ok(vec![]);
+        };
+        let mut st = self.c.prepare_cached(
+            "SELECT p.id, p.ts, p.title, e.id FROM event_nodes en
+             JOIN events e ON e.id = en.event_id AND e.kind = 'agent' AND e.title LIKE '% edited %'
+             JOIN events p ON p.id = (
+               SELECT q.id FROM events q
+               WHERE q.kind = 'agent' AND q.app = e.app AND q.title LIKE 'Asked %'
+                 AND q.ts <= e.ts AND q.ts >= e.ts - ?3
+               ORDER BY q.ts DESC, q.id DESC LIMIT 1)
+             WHERE en.node_id = ?1 AND en.source = 'capture'
+             ORDER BY e.ts DESC, e.id DESC LIMIT ?2",
+        )?;
+        let mut rows = st.query(params![id, SCAN_MAX, ASKED_WINDOW_MS])?;
+        let mut g = Groups::new(Rel::AskedFor, false);
+        while let Some(r) = rows.next()? {
+            let (prompt, title, edit): (i64, String, i64) = (r.get(0)?, r.get(2)?, r.get(3)?);
+            let row = g.add(
+                why_ref("prompt", prompt, &title),
+                r.get(1)?,
+                format!("#{prompt}"),
+            );
+            let edit = format!("#{edit}");
+            if row.evidence.len() < EVIDENCE_MAX + 1 && !row.evidence.contains(&edit) {
+                row.evidence.push(edit);
+            }
+        }
+        Ok(g.done())
+    }
+
+    /// commit → where it was decided (probable): notes, and the conversations, meetings and
+    /// documents of captures that name the commit's tickets or files in the days before it.
+    fn decided_in(&self) -> Result<Vec<Related>> {
+        let Subject::Commit(sha) = self.subject else {
+            return Ok(vec![]);
+        };
+        let Some(k) = commit_of(self.c, sha)? else {
+            return Ok(vec![]);
+        };
+        let mut st = self.c.prepare_cached(&format!(
+            "SELECT DISTINCT e.id, e.ts, e.kind, e.title, d.id, d.kind, d.key, d.label
+             FROM event_nodes mine
+             JOIN nodes m ON m.id = mine.node_id AND m.kind IN ('ticket', 'file')
+             JOIN event_nodes other ON other.node_id = mine.node_id AND other.source = 'capture'
+             JOIN events e ON e.id = other.event_id
+             LEFT JOIN event_nodes dn ON dn.event_id = e.id AND dn.source = 'capture'
+               AND dn.node_id IN (SELECT id FROM nodes WHERE kind IN ({DECISION_KINDS}))
+             LEFT JOIN nodes d ON d.id = dn.node_id
+             WHERE mine.event_id = ?1 AND mine.source = 'capture'
+               AND e.id != ?1 AND e.ts <= ?2 AND e.ts >= ?2 - ?3
+               AND (e.kind = 'note' OR d.id IS NOT NULL)
+             ORDER BY e.ts DESC, e.id DESC LIMIT ?4"
+        ))?;
+        let mut rows = st.query(params![k.event_id, k.ts, DECIDED_WINDOW_MS, SCAN_MAX])?;
+        let mut g = Groups::new(Rel::DecidedIn, true);
+        while let Some(r) = rows.next()? {
+            let (event, ts, kind, title): (i64, i64, String, String) =
+                (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?);
+            let decision: Option<i64> = r.get(4)?;
+            let node = match decision {
+                Some(id) => NodeRef {
+                    id: Some(id),
+                    kind: r.get(5)?,
+                    key: r.get(6)?,
+                    label: r.get(7)?,
+                },
+                None if kind == "note" => why_ref("note", event, &title),
+                None => continue,
+            };
+            g.add(node, ts, format!("#{event}")).derived = true;
+        }
+        let mut out = g.done();
+        out.truncate(self.limit);
+        Ok(out)
+    }
+}
+
 /// error → symbol: stack frames in the captures that mention the error, resolved against the
 /// code index. Runs outside the store lock because `symbols_in_text` takes it itself.
 fn points_at(store: &Store, subject: &Subject, me: &NodeRef) -> Result<Vec<Related>> {
@@ -1471,7 +1674,17 @@ pub fn map(store: &Store, q: &Lookup, max_nodes: usize) -> Result<Option<Map>> {
     for r in &answer.related {
         if let Some(id) = m.edge(&start, r)? {
             if id != start && !frontier.iter().any(|(_, n)| map_id(n) == id) {
-                frontier.push((r.count, r.node.clone()));
+                // A commit capture is looked up as the commit it was drawn as.
+                let n = match id.strip_prefix("commit:") {
+                    Some(sha) if r.node.kind == "capture" => NodeRef {
+                        kind: "commit".into(),
+                        key: sha.to_string(),
+                        label: r.node.label.clone(),
+                        id: None,
+                    },
+                    _ => r.node.clone(),
+                };
+                frontier.push((r.count, n));
             }
         }
     }
@@ -1584,6 +1797,21 @@ impl MapBuilder<'_> {
                 return Ok(None);
             }
             n.kind = "commit".into();
+            // Keyed by SHA when known, so it is the same stop as the commit `modifies` reaches
+            // and can be looked up for its own relations on the second hop.
+            if let Some(id) = id {
+                let sha: Option<String> = self.store.with_conn(|c| {
+                    Ok(
+                        c.query_row("SELECT sha FROM commits WHERE event_id = ?1", [id], |r| {
+                            r.get(0)
+                        })
+                        .optional()?,
+                    )
+                })?;
+                if let Some(sha) = sha {
+                    n.key = sha;
+                }
+            }
             n.label = n
                 .label
                 .split_once(": ")
@@ -1728,6 +1956,175 @@ mod tests {
         // The cap holds.
         let small = map(&s, &q, 5).unwrap().unwrap();
         assert!(small.nodes.len() <= 5);
+    }
+
+    #[test]
+    fn why_links_chain_reasons_to_changes() {
+        const MIN: i64 = 60_000;
+        const DAY: i64 = 24 * 60 * MIN;
+        let s = Store::open_in_memory().unwrap();
+        let t0 = 10 * DAY;
+        let ticket = extract::from_text("CLAIM-91");
+        let mut file = vec![Entity::new("file", "Filter.java")];
+        // Too old to have led to the commit.
+        let stale = event(
+            &s,
+            t0 - 5 * DAY,
+            "note",
+            "",
+            "CLAIM-91 first idea",
+            0,
+            &ticket,
+        );
+        let note = event(
+            &s,
+            t0 - DAY,
+            "note",
+            "",
+            "CLAIM-91: dedupe by idempotency key",
+            0,
+            &ticket,
+        );
+        let mut ents = ticket.clone();
+        ents.push(Entity::new("conversation", "RE: CLAIM-91 hotfix window"));
+        let mail = event(
+            &s,
+            t0 - 2 * 60 * MIN,
+            "focus",
+            "Outlook",
+            "RE: CLAIM-91 hotfix window",
+            0,
+            &ents,
+        );
+        let asked = event(
+            &s,
+            t0 - 40 * MIN,
+            "agent",
+            "Claude Code",
+            "Asked Claude Code: add an idempotency filter",
+            0,
+            &ticket,
+        );
+        // Another agent's prompt, closer to the edit, is not what Claude Code was asked.
+        event(
+            &s,
+            t0 - 35 * MIN,
+            "agent",
+            "Copilot",
+            "Asked Copilot: rename a test",
+            0,
+            &[],
+        );
+        let edit = event(
+            &s,
+            t0 - 30 * MIN,
+            "agent",
+            "Claude Code",
+            "Claude Code edited src/Filter.java",
+            0,
+            &file,
+        );
+        // An edit with no prompt in the half hour before it.
+        event(
+            &s,
+            t0 + DAY,
+            "agent",
+            "Claude Code",
+            "Claude Code edited src/Filter.java",
+            0,
+            &file,
+        );
+        file.extend(ticket.clone());
+        let commit = event(
+            &s,
+            t0,
+            "commit",
+            "git",
+            "svc: fix(intake): filter CLAIM-91",
+            0,
+            &file,
+        );
+        s.insert_commit("abcdef1234567", commit, "svc", "main", t0)
+            .unwrap();
+        let sha = Subject::Commit("abcdef1234567".into());
+        let claim = node(&s, "ticket", "claim-91");
+        let filter = node(&s, "file", "filter.java");
+
+        // The commit implements the ticket it names; the ticket lists it.
+        assert_eq!(
+            rows(&s, &sha, Rel::Implements),
+            [(
+                "ticket:claim-91".to_string(),
+                vec!["commit abcdef1".to_string(), format!("#{commit}")]
+            )]
+        );
+        let back = related(&s, &claim, &[Rel::Implements], 25).unwrap();
+        assert_eq!(back.len(), 1);
+        assert_eq!(
+            (back[0].node.key.as_str(), back[0].heading),
+            ("abcdef1234567", "Implemented by")
+        );
+
+        // The file was asked for by Claude Code's prompt, not Copilot's.
+        let a = related(&s, &filter, &[Rel::AskedFor], 25).unwrap();
+        assert_eq!(a.len(), 1, "{a:?}");
+        assert_eq!(
+            (a[0].node.kind.as_str(), a[0].node.label.as_str()),
+            ("prompt", "add an idempotency filter")
+        );
+        assert_eq!(a[0].evidence, [format!("#{asked}"), format!("#{edit}")]);
+        assert!(!a[0].outgoing && !a[0].derived);
+
+        // Where it was decided: the note and the email thread, as probable; not the stale note.
+        let d = related(&s, &sha, &[Rel::DecidedIn], 25).unwrap();
+        let got: Vec<(String, String, Vec<String>)> = d
+            .iter()
+            .map(|r| (r.node.kind.clone(), r.node.key.clone(), r.evidence.clone()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (
+                    "conversation".to_string(),
+                    "re: claim-91 hotfix window".to_string(),
+                    ev(&[mail])
+                ),
+                ("note".to_string(), format!("#{note}"), ev(&[note])),
+            ]
+        );
+        assert!(d
+            .iter()
+            .all(|r| r.derived && r.outgoing && r.heading == "Decided in"));
+        assert!(!got.iter().any(|g| g.1 == format!("#{stale}")));
+
+        // On the thread's map the chain is there: prompt → file, commit → ticket, commit → note,
+        // and the commit is one stop, keyed by its SHA.
+        let thread = s
+            .with_conn(|c| {
+                Ok(c.query_row(
+                    "SELECT thread_id FROM event_threads WHERE event_id = ?1",
+                    [commit],
+                    |r| r.get::<_, i64>(0),
+                )?)
+            })
+            .unwrap();
+        let q = Lookup {
+            thread: Some(thread),
+            ..Default::default()
+        };
+        let m = map(&s, &q, 60).unwrap().unwrap();
+        let has = |rel: Rel| {
+            m.edges
+                .iter()
+                .any(|e| e.rel == rel && !e.evidence.is_empty())
+        };
+        assert!(
+            has(Rel::Implements) && has(Rel::AskedFor) && has(Rel::DecidedIn),
+            "{:?}",
+            m.edges
+        );
+        assert_eq!(m.nodes.iter().filter(|n| n.kind == "commit").count(), 1);
+        assert!(m.nodes.iter().any(|n| n.id == "commit:abcdef1234567"));
     }
 
     /// `rel` rows as "kind:key" with their evidence.

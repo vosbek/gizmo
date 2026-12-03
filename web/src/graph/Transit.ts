@@ -157,6 +157,7 @@ const KIND_FAM: Record<string, string> = {
   file: "code",
   symbol: "code",
   session: "agent",
+  prompt: "agent",
   pack: "agent",
   commit: "commit",
   error: "incident",
@@ -585,7 +586,14 @@ export class GizmoTransit extends HTMLElement {
   // Which line a relation belongs to; gates transfers between lines.
   private relFam(e: MapEdge) {
     const ks = [this.node(e.from).kind, this.node(e.to).kind]
-    if (ks.includes("session") || e.rel === "given" || e.rel === "edited") return "agent"
+    if (ks.includes("session") || ks.includes("prompt") || ["given", "edited", "asked_for"].includes(e.rel)) {
+      return "agent"
+    }
+    // Where a change was decided runs on that place's own line: a note on Ticket, email on Conversation.
+    if (e.rel === "decided_in") {
+      const other = ks.find((k) => k !== "commit") ?? "note"
+      return KIND_FAM[other] ?? "ticket"
+    }
     if (e.rel === "worked_on") return "desk"
     if (ks.includes("commit") || e.rel === "modifies") return "commit"
     if (ks.includes("error") || e.rel === "points_at") return "incident"

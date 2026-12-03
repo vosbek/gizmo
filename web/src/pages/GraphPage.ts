@@ -12,6 +12,7 @@ import { AsyncResult } from "effect/reactivity"
 
 // Sections in a fixed order; inside one, rows are grouped under the relation's own heading.
 const SECTIONS: ReadonlyArray<readonly [string, ReadonlyArray<string>]> = [
+  ["Why", ["implements", "asked_for", "decided_in"]],
   ["Work", ["part_of", "anchors", "touches", "edited", "given"]],
   ["Discussed in / With", ["discussed_in", "with"]],
   ["Worked on", ["worked_on"]],
@@ -163,7 +164,8 @@ export const GraphPage = Html.component({
     PickedStation: ($, { node }) => {
       const target = targetOf(node)
       if (target !== null) return $.evolve({ subject: target, trail: leaving($) })
-      const capture = node.kind === "capture" ? eventOf(node.key) : null
+      // Captures, prompts and notes open as the capture they are.
+      const capture = ["capture", "prompt", "note"].includes(node.kind) ? eventOf(node.key) : null
       return capture === null ? $.model : $.emit(GraphPageEvents.RequestedSearch({ q: `#${capture}` }))
     },
     ClickedAskAbout: ($, { label }) =>
