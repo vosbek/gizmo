@@ -676,11 +676,7 @@ fn read_lines(root: &str, path: &str, start: i64, end: i64, max: usize) -> Optio
 
 fn fence_lang(path: &str) -> &'static str {
     super::parse::Lang::from_path(path)
-        .map(|l| match l.name() {
-            "csharp" => "csharp",
-            "tsx" => "tsx",
-            other => other,
-        })
+        .map(|l| l.name())
         .unwrap_or("")
 }
 
