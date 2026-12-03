@@ -26,10 +26,13 @@ Nothing leaves the machine unless you click an AI action.
 3. **Point it at a model.** Run `gizmo.exe --paths`, open the `config.toml` it prints, and set
    `[llm]` (see [Models](#models)). With no model, capture, the timeline, graph and search still work.
 4. **Run it for real:** `gizmo.exe --open`, then `gizmo.exe --install-autostart` so it starts at login.
-5. **Connect your coding agents:** `gizmo.exe hook install-agents` writes hooks for Claude Code,
-   Codex CLI and Copilot (your user settings; add `--project` for repo-level files you can commit).
+5. **Hooks, one click:** Context page, **Install hooks everywhere** (or `gizmo.exe hook install-all`).
+   Claude Code, Codex and Copilot, whichever you have, get context hooks in your user settings,
+   and every repo Gizmo knows, now or later, gets commit and push hooks (team threads).
+   **Remove all hooks** (`gizmo.exe hook remove-all`) takes out only Gizmo's entries.
    Optionally also `claude mcp add gizmo -- "C:\path\to\gizmo.exe" mcp` for the on-demand tools.
-6. **Capture commits:** in each repo you care about, `gizmo.exe hook install`.
+6. **One repo only:** `gizmo.exe hook install` in it. The `--project` variants of `install-claude`,
+   `install-codex` and `install-copilot` write repo-level agent files you can commit.
 7. **Generate the art** (optional): `cd web && pnpm install && pnpm art && pnpm build`, then rebuild the exe.
    See [Art](#art).
 
@@ -387,7 +390,9 @@ gizmo --demo --open        fictional data, separate db, no capture
 gizmo --paths              config and database locations
 gizmo --install-autostart  start at login (HKCU Run key, no admin)
 gizmo index [path]         index a repo for context packs
-gizmo hook install         post-commit hook in the current repo
+gizmo hook install-all     every hook for this user: agents, and git hooks in every known repo
+gizmo hook remove-all      take them all out again (other hooks are kept)
+gizmo hook install         commit and push hooks in the current repo
 gizmo hook install-agents  hooks for Claude Code, Codex CLI and Copilot (--project for repo files)
 gizmo hook install-claude | install-codex | install-copilot
 gizmo mcp                  MCP server over stdio
