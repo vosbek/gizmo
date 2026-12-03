@@ -3,10 +3,21 @@
   "repo": "gizmo",
   "branch": "graph-map",
   "author": "Matt",
-  "updated": 1796315063862,
+  "updated": 1796315476937,
   "thread": "gizmo · graph-map",
   "workstream": "",
-  "prompts": [],
+  "prompts": [
+    {
+      "ts": 1796315411451,
+      "by": "Claude Code",
+      "text": "can i see the lineage and transit"
+    },
+    {
+      "ts": 1796315446635,
+      "by": "Claude Code",
+      "text": "ok yes merge all of this and then rebuild and retag and then stop mine and restart and install it"
+    }
+  ],
   "edits": [
     {
       "path": "web/src/graph/Lineage.ts",
@@ -20,6 +31,11 @@
   "commits": [
     {
       "ts": 1796315063862,
+      "by": "Matt",
+      "text": "vosbek/gizmo: Graph: transit map and lineage views"
+    },
+    {
+      "ts": 1796315476937,
       "by": "Matt",
       "text": "vosbek/gizmo: Graph: transit map and lineage views"
     }
