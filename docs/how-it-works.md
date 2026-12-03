@@ -102,6 +102,9 @@ Google Docs), `design` (Figma), `page`, `file`, `note`, `person` (from a 1:1 Tea
 | `modifies` | commits that changed a file |
 | `defines`, `calls`, `cochanges` | from the code index and git history (`calls` is name-based) |
 | `points_at` | an error's stack frames or paths, resolved to indexed code |
+| `implements` | why: a commit and the tickets it names; a thread and the commits on it |
+| `asked_for` | why: the last prompt the same agent was given in the 30 minutes before it edited a file |
+| `decided_in` | why, probable: notes, and the conversations, meetings and documents of captures that name a commit's ticket or files in the 3 days before it |
 
 One thread from the demo data, as the Graph page shows it (open Graph in `--demo` and pick `CLM-482`):
 
@@ -123,9 +126,16 @@ flowchart LR
   T -- "touches" --> F1
   T -- "touches" --> F2
   K -- "discussed_in" --> E
+  Q["prompt: why do intake retries<br/>double-post? (Claude Code)"]
+  N["note: Decision: retries move<br/>behind an idempotency key"]
+  Q -- "asked_for" --> F2
+  C -- "implements" --> K
+  C -. "decided_in (probable)" .-> N
 ```
 
-Every arrow is a query result with its evidence (the capture or commit that proves it), not a
+The last three arrows are the why links: what a change was for, what an agent was asked, and
+where it was probably decided. The Graph page draws them darker in Lineage, and dashed when
+probable. Every arrow is a query result with its evidence (the capture or commit that proves it), not a
 stored edge.
 
 Links a model made (Workbench "enrich") show only under Mentions, marked probable, and are never
