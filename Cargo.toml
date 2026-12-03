@@ -70,6 +70,7 @@ windows-sys = { version = "0.59", features = [
   "Win32_System_SystemInformation",
   "Win32_System_Console",
   "Win32_System_DataExchange",
+  "Win32_System_Registry",
 ] }
 
 # WinRT OCR (Windows.Media.Ocr) and the GDI screen copy it reads from. Same version wry already pulls in.

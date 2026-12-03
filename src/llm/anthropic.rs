@@ -18,11 +18,8 @@ pub struct Anthropic {
 
 impl Anthropic {
     pub fn new(cfg: &LlmConfig) -> Result<Self> {
-        let key = resolve_key(
-            &cfg.anthropic.api_key,
-            std::env::var("ANTHROPIC_API_KEY").ok(),
-        )
-        .context("set ANTHROPIC_API_KEY or [llm.anthropic].api_key in config.toml")?;
+        let key = resolve_key(&cfg.anthropic.api_key, super::env_var("ANTHROPIC_API_KEY"))
+            .context("set ANTHROPIC_API_KEY or [llm.anthropic].api_key in config.toml")?;
         Ok(Self {
             http: super::http_client(super::CALL_TIMEOUT, false),
             url: format!(
