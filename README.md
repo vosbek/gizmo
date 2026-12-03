@@ -97,7 +97,18 @@ gizmo hook install agents --repo   # only the repo you're in
 gizmo hook remove agents [--repo]  # take them out again
 ```
 
-## What's new in 0.1.1
+## Version history
+
+### 0.1.2
+
+- **Model usage and cost.** Settings → Model shows calls, tokens in and out, and the estimated
+  cost for today, the last 7 days, the last 30 days and all time, plus the last 30 days by model.
+  Costs are estimated at Claude API list prices; local and embedded models are free. For a
+  Bedrock inference profile ARN, set `price_input_per_mtok` / `price_output_per_mtok` under
+  `[llm]` to price it.
+- **Docs.** The internals doc and Help describe the three Graph views and the why links.
+
+### 0.1.1
 
 - **Graph, drawn.** The Graph page has three views of the same relations: **Map** (a transit
   map, with replay over time), **Lineage** (Why → Work → subject → Code → Outcome) and **List**.
@@ -109,6 +120,10 @@ gizmo hook remove agents [--repo]  # take them out again
   secret in your source never reaches an agent.
 - **Questions people ask** in the guide and in Help: sensitive data, whether MCP needs turning
   on, and how it works under the covers.
+
+### 0.1.0
+
+- First release.
 
 All releases: [github.com/vosbek/gizmo/releases](https://github.com/vosbek/gizmo/releases).
 
