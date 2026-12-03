@@ -1,0 +1,18 @@
+{
+  "v": 1,
+  "repo": "gizmo",
+  "branch": "llm-usage",
+  "author": "Matt",
+  "updated": 1796325214614,
+  "thread": "gizmo · llm-usage",
+  "workstream": "",
+  "prompts": [],
+  "edits": [],
+  "commits": [
+    {
+      "ts": 1796325214614,
+      "by": "Matt",
+      "text": "vosbek/gizmo: Settings: model usage and estimated cost"
+    }
+  ]
+}
