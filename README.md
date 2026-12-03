@@ -564,7 +564,6 @@ gizmo window --url <url>   just the window (the tray starts this for you)
 3. **Team context engine**: query a shared code index as one more source, and optionally report
    pack hit rates upward as AI-DLC evidence.
 4. **Weekly retro**: the digest over seven days, with trends per repo and focus.
-5. **Better sources**: the active browser URL via UI Automation, and Outlook/Teams metadata via Graph if allowed.
-6. **Opt-in OCR** with `Windows.Media.Ocr` for apps whose titles say nothing (mainframe emulators, Citrix).
-7. **Proactive nudges**: a toast when you've context-switched 30 times in an hour, or when today's
+5. **Better sources**: the active browser URL via UI Automation (from the screen, not a service API).
+6. **Proactive nudges**: a toast when you've context-switched 30 times in an hour, or when today's
    commits touch a file tied to an open error from yesterday.
