@@ -204,3 +204,5 @@ gizmo-lineage.lg-reduced *::after { transition: none !important; animation: none
 }
 gizmo-lineage .lg-minimap.off { display: none; }
 gizmo-lineage .lg-zoom svg { width: 12px; height: 12px; }
+gizmo-lineage .lg-edges path.why { stroke: var(--blue-ink); stroke-width: 1.8; opacity: .85; }
+gizmo-lineage .lg-edges path.why.der { stroke-dasharray: 5 4; }

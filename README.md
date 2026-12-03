@@ -9,6 +9,7 @@
 A small, local Windows companion that remembers what you worked on, across the editor, Teams,
 Outlook, Jira and the browser, and hands your coding agent the context it would otherwise ask you for.
 
+[![Release](https://img.shields.io/github/v/release/vosbek/gizmo?label=release&style=flat-square&color=1c57a5)](https://github.com/vosbek/gizmo/releases/latest)
 [![Build](https://img.shields.io/github/actions/workflow/status/vosbek/gizmo/build.yml?branch=main&label=build&style=flat-square)](https://github.com/vosbek/gizmo/actions/workflows/build.yml)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-1c57a5?style=flat-square&logo=windows)](#requirements)
 [![Rust](https://img.shields.io/badge/built%20with-Rust-15191f?style=flat-square&logo=rust)](https://www.rust-lang.org)
@@ -52,8 +53,11 @@ mid-task and lose nothing.
 **Graph** draws whatever you pick (a ticket, file, conversation or person) as a transit map.
 Your subject is the interchange in the middle, and each kind of link is a line running out of it:
 code, commits, agent sessions, tickets, conversations. Click a station to change there. Drag the
-time bar to watch the map build up in the order the work happened. Every link names the capture
-or commit that proves it, and your agent reads the same relations through MCP.
+time bar to watch the map build up in the order the work happened. **Lineage** lays the same
+relations out as Why → Work → subject → Code → Outcome, and draws the *why* links darker: the
+ticket a commit implements, the prompt an agent was given before it edited a file, and the note
+or email thread where a change was probably decided. Every link names the capture or commit that
+proves it, and your agent reads the same relations through MCP.
 
 ![Graph page: CLM-482 as a transit map, with lines for code, commits, tickets, conversations and apps, and a time bar across two days](docs/graph-map.png)
 
@@ -92,6 +96,21 @@ gizmo hook install agents          # for you, in every repo
 gizmo hook install agents --repo   # only the repo you're in
 gizmo hook remove agents [--repo]  # take them out again
 ```
+
+## What's new in 0.1.1
+
+- **Graph, drawn.** The Graph page has three views of the same relations: **Map** (a transit
+  map, with replay over time), **Lineage** (Why → Work → subject → Code → Outcome) and **List**.
+- **Why links.** Three new relations say why code changed: `implements` (a commit or a thread's
+  commits and the ticket they name), `asked_for` (the prompt an agent was given before it edited
+  a file) and `decided_in` (notes, emails, meetings and documents about the change's ticket or
+  files in the three days before it; marked probable). Agents get them through `gizmo_related`.
+- **Packs are scrubbed.** Context packs pass through the redactor before they leave Gizmo, so a
+  secret in your source never reaches an agent.
+- **Questions people ask** in the guide and in Help: sensitive data, whether MCP needs turning
+  on, and how it works under the covers.
+
+All releases: [github.com/vosbek/gizmo/releases](https://github.com/vosbek/gizmo/releases).
 
 ## Quick start
 

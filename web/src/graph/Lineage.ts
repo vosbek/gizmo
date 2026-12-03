@@ -129,6 +129,7 @@ const COL_OF: Record<string, SideCol> = {
   issue: "why",
   document: "why",
   session: "work",
+  prompt: "work",
   pack: "work",
   conversation: "work",
   meeting: "work",
@@ -143,7 +144,7 @@ const COL_OF: Record<string, SideCol> = {
 }
 const ORDER: Record<SideCol, ReadonlyArray<string>> = {
   why: ["thread", "ticket", "issue", "page", "document", "note", "error"],
-  work: ["session", "pack", "conversation", "meeting", "person", "app", "domain"],
+  work: ["prompt", "session", "pack", "conversation", "meeting", "person", "app", "domain"],
   code: ["repo", "file", "symbol"],
   out: ["pr", "commit", "thread"]
 }
@@ -155,6 +156,7 @@ const KIND_ORDER = [
   "document",
   "note",
   "error",
+  "prompt",
   "session",
   "pack",
   "conversation",
@@ -176,6 +178,7 @@ const KIND: Record<string, readonly [string, string]> = {
   document: ["Document", "Documents"],
   note: ["Note", "Notes"],
   error: ["Error", "Errors"],
+  prompt: ["Prompt", "Prompts"],
   session: ["Agent session", "Sessions"],
   pack: ["Context pack", "Packs"],
   conversation: ["Conversation", "Conversations"],
@@ -203,8 +206,14 @@ const TO_SIDE: Record<string, string> = {
   defines: "Defined in",
   calls: "Called by",
   modifies: "Modified by",
-  follows: "Followed by"
+  follows: "Followed by",
+  implements: "Implemented by",
+  asked_for: "Asked for in",
+  decided_in: "Led to"
 }
+
+// Why links: what a change was for, asked by, or decided in. Drawn heavier than the rest.
+const WHY = new Set(["implements", "asked_for", "decided_in"])
 
 // ---- icons (static SVG path strings) ----
 const ICON: Record<string, string> = {
@@ -696,25 +705,34 @@ export class GizmoLineage extends HTMLElement {
 
   /**
    * Nodes one hop past a shown card: commits that modify a Code card go to Outcome, threads
-   * that follow or are part of a Why card go to Outcome. (Symbols defined in a file fold under it.)
+   * that follow or are part of a Why card go to Outcome. Why links reach back too: the prompt
+   * that asked for a Code card goes to Work, and the notes, documents and conversations an
+   * Outcome commit was decided in go to their own column. (Symbols fold under their file.)
    */
   private secondHop(sid: string, nb: Map<string, Nb>): Array<Nb> {
     const out = new Map<string, Nb>()
     for (const r of nb.values()) {
       if (this.hiddenKinds.has(r.node.kind)) continue
-      const fromCode = r.col === "code", fromWhy = r.col === "why"
-      if (!fromCode && !fromWhy) continue
+      const fromCode = r.col === "code", fromWhy = r.col === "why", fromOut = r.col === "out"
+      if (!fromCode && !fromWhy && !fromOut) continue
       for (const e of this.adj.get(r.id) ?? []) {
         const oid = e.from === r.id ? e.to : e.from
         if (oid === sid || nb.has(oid)) continue
         const node = this.nodes.get(oid)
         if (!node) continue
-        const ok = (fromCode && e.rel === "modifies" && node.kind === "commit") ||
-          (fromWhy && (e.rel === "follows" || e.rel === "part_of") && node.kind === "thread")
-        if (!ok) continue
+        const col: SideCol | null = fromCode && e.rel === "modifies" && node.kind === "commit"
+          ? "out"
+          : fromWhy && (e.rel === "follows" || e.rel === "part_of") && node.kind === "thread"
+          ? "out"
+          : fromCode && e.rel === "asked_for"
+          ? "work"
+          : fromOut && e.rel === "decided_in"
+          ? (COL_OF[node.kind] ?? "why")
+          : null
+        if (col === null) continue
         let h = out.get(oid)
         if (!h) {
-          h = { id: oid, node, rels: [], ev: new Set(), count: 0, derived: false, nameBased: false, labels: [], col: "out", via: r.id }
+          h = { id: oid, node, rels: [], ev: new Set(), count: 0, derived: false, nameBased: false, labels: [], col, via: r.id }
           out.set(oid, h)
         }
         if (h.via !== r.id) continue
@@ -1016,7 +1034,8 @@ export class GizmoLineage extends HTMLElement {
 
     const add = (it: Item, d: string, at: Pt, P: Pt) => {
       const r = it.r!
-      const path = svgEl("path", { class: "se" + (r.derived ? " der" : ""), d })
+      const why = r.rels.some((x) => WHY.has(x.edge.rel))
+      const path = svgEl("path", { class: "se" + (r.derived ? " der" : "") + (why ? " why" : ""), d })
       path.dataset.k = it.key
       paths.push(path)
       const pill = this.pill(r.labels, r.derived, r.nameBased, at, "")
@@ -1060,8 +1079,14 @@ export class GizmoLineage extends HTMLElement {
       const V = L.byKey.get(viaKey)
       for (const x of r.rels) done.add([r.via, it.key].sort().join("|") + "|" + x.edge.rel)
       if (!V) continue
-      const P = this.port(V, "r"), Q = this.port(it, "l")
-      const path = svgEl("path", { class: "hop" + (r.derived ? " der" : ""), d: `M${P.x} ${P.y}${bez(P, Q)}` })
+      // Left to right in column order, whichever end is the reaching card.
+      const back = COLS.indexOf(it.col) < COLS.indexOf(V.col)
+      const P = back ? this.port(it, "r") : this.port(V, "r"), Q = back ? this.port(V, "l") : this.port(it, "l")
+      const why = r.rels.some((x) => WHY.has(x.edge.rel))
+      const path = svgEl("path", {
+        class: "hop" + (r.derived ? " der" : "") + (why ? " why" : ""),
+        d: `M${P.x} ${P.y}${bez(P, Q)}`
+      })
       path.dataset.a = viaKey
       path.dataset.b = it.key
       nbPaths.push(path)
@@ -1096,7 +1121,7 @@ export class GizmoLineage extends HTMLElement {
         d = `M${P.x} ${P.y}${bez(P, Q)}`
         at = mid(P, Q)
       }
-      const path = svgEl("path", { class: "nb" + (e.derived ? " der" : ""), d })
+      const path = svgEl("path", { class: "nb" + (e.derived ? " der" : "") + (WHY.has(e.rel) ? " why" : ""), d })
       path.dataset.a = a
       path.dataset.b = b
       nbPaths.push(path)
