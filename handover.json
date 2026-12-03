@@ -1,0 +1,18 @@
+{
+  "v": 1,
+  "repo": "gizmo",
+  "branch": "release-0.1.2",
+  "author": "Matt",
+  "updated": 1796337476172,
+  "thread": "RELEASE-0",
+  "workstream": "",
+  "prompts": [],
+  "edits": [],
+  "commits": [
+    {
+      "ts": 1796337476172,
+      "by": "Matt",
+      "text": "vosbek/gizmo: Release 0.1.2: version history in the README"
+    }
+  ]
+}
