@@ -5,30 +5,19 @@
 //!
 //! To add a relation: add it to `Rel`, write its query here, and add a test in `graph::tests`.
 
-#![allow(dead_code)] // wired to /api/related in the next change
-
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 use crate::code::index::{row_to_symbol, Symbol, SYMBOL_SELECT};
 use crate::code::join::{symbol_entity, symbols_in_text};
 use crate::store::{is_sha, Store};
 
-/// Node kinds a capture can link. The core is shared by every tool; the rest is the code pack.
-pub const CORE_KINDS: &[&str] = &[
-    "ticket",
-    "pr",
-    "issue",
-    "conversation",
-    "meeting",
-    "document",
-    "design",
-    "page",
-    "file",
-    "person",
-];
+/// Node kinds, as `extract.rs` and the capture paths make them. Core (every tool): `ticket`,
+/// `pr`, `issue`, `conversation`, `meeting`, `document`, `design`, `page`, `file`, `person`.
+/// Code: the kinds below. Model-made (Enrich; mentions only): `topic`, `system`, `decision`.
+/// A name that matches several kinds resolves to a code kind first.
 pub const CODE_KINDS: &[&str] = &["file", "symbol", "repo", "branch", "error"];
 
 /// What a relation query is asked about.
@@ -119,6 +108,35 @@ impl Rel {
     pub fn parse(s: &str) -> Option<Rel> {
         Rel::ALL.into_iter().find(|r| r.name() == s.trim())
     }
+
+    /// How a group of rows reads from the subject's side, for people and for agents.
+    pub fn heading(self, outgoing: bool) -> &'static str {
+        match (self, outgoing) {
+            (Rel::Mentions, true) => "Mentions",
+            (Rel::Mentions, false) => "Mentioned in",
+            (Rel::PartOf, true) => "Part of",
+            (Rel::PartOf, false) => "Includes",
+            (Rel::Anchors, true) => "Anchors",
+            (Rel::Anchors, false) => "Anchored by",
+            (Rel::WorkedOn, _) => "Worked on in",
+            (Rel::DiscussedIn, true) => "Discussed in",
+            (Rel::DiscussedIn, false) => "Discussed here",
+            (Rel::With, true) => "With",
+            (Rel::With, false) => "In conversations",
+            (Rel::CopiedFrom, _) => "Copied from it",
+            (Rel::Given, _) => "Given to agents",
+            (Rel::Edited, _) => "Edited by",
+            (Rel::Defines, true) => "Defines",
+            (Rel::Defines, false) => "Defined in",
+            (Rel::Calls, true) => "Calls",
+            (Rel::Calls, false) => "Called by",
+            (Rel::Cochanges, _) => "Changes with",
+            (Rel::Modifies, true) => "Modifies",
+            (Rel::Modifies, false) => "Modified by",
+            (Rel::Touches, _) => "Touches",
+            (Rel::PointsAt, _) => "Points at",
+        }
+    }
 }
 
 /// The other end of a relation. `id` is the `nodes` row (or the thread id for kind `thread`)
@@ -134,6 +152,8 @@ pub struct NodeRef {
 #[derive(Debug, Serialize, Clone)]
 pub struct Related {
     pub rel: Rel,
+    /// `rel` as read from the subject: "Called by", "Part of" (`Rel::heading`).
+    pub heading: &'static str,
     /// True when the relation reads subject → node.
     pub outgoing: bool,
     pub node: NodeRef,
@@ -148,6 +168,76 @@ pub struct Related {
     /// Focus minutes, for `worked_on`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub minutes: Option<i64>,
+}
+
+/// One `/api/related` request: exactly one of `node`, `thread`, `commit` or `name`.
+#[derive(Debug, Default, Deserialize)]
+pub struct Lookup {
+    pub node: Option<i64>,
+    pub thread: Option<i64>,
+    /// A SHA or a prefix of at least 7 digits.
+    pub commit: Option<String>,
+    /// Free text: resolved with `resolve`; the best match is the subject.
+    pub name: Option<String>,
+    /// Comma-separated relation names; all when absent.
+    pub rels: Option<String>,
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Answer {
+    pub subject: NodeRef,
+    /// Other things the name could mean, best first.
+    pub alternatives: Vec<NodeRef>,
+    pub related: Vec<Related>,
+}
+
+/// Answers a lookup. None when nothing matches; an error when `rels` names no known relation.
+pub fn lookup(store: &Store, q: &Lookup) -> Result<Option<Answer>> {
+    let rels: Vec<Rel> = match q.rels.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+        Some(list) => {
+            let rels: Vec<Rel> = list.split(',').filter_map(Rel::parse).collect();
+            if rels.is_empty() {
+                anyhow::bail!(
+                    "unknown relation '{list}'; known: {}",
+                    Rel::ALL.map(Rel::name).join(", ")
+                );
+            }
+            rels
+        }
+        None => vec![],
+    };
+    let mut candidates = if let Some(id) = q.node {
+        vec![Subject::Node(id)]
+    } else if let Some(id) = q.thread {
+        vec![Subject::Thread(id)]
+    } else if let Some(sha) = &q.commit {
+        store
+            .commit_by_prefix(sha)?
+            .map(|k| Subject::Commit(k.sha))
+            .into_iter()
+            .collect()
+    } else if let Some(name) = &q.name {
+        resolve(store, name)?
+    } else {
+        vec![]
+    }
+    .into_iter();
+    let Some(subject) = candidates.next() else {
+        return Ok(None);
+    };
+    let Some(described) = describe(store, &subject)? else {
+        return Ok(None);
+    };
+    let mut alternatives = Vec::new();
+    for other in candidates {
+        alternatives.extend(describe(store, &other)?);
+    }
+    Ok(Some(Answer {
+        subject: described,
+        alternatives,
+        related: related(store, &subject, &rels, q.limit.unwrap_or(25).clamp(1, 100))?,
+    }))
 }
 
 /// Evidence ids kept per row.
@@ -393,6 +483,7 @@ impl Groups {
             order.push(key);
             Related {
                 rel,
+                heading: rel.heading(outgoing),
                 outgoing,
                 node,
                 count: 0,
@@ -458,6 +549,7 @@ impl Query<'_> {
                     let (kind, title): (String, String) = (r.get(2)?, r.get(3)?);
                     out.push(Related {
                         rel: Rel::Mentions,
+                        heading: Rel::Mentions.heading(false),
                         outgoing: false,
                         node: capture_ref(event, &kind, &title),
                         count: 1,
@@ -484,6 +576,7 @@ impl Query<'_> {
                 while let Some(r) = rows.next()? {
                     out.push(Related {
                         rel: Rel::Mentions,
+                        heading: Rel::Mentions.heading(true),
                         outgoing: true,
                         node: node_ref(r)?,
                         count: 1,
@@ -620,6 +713,7 @@ impl Query<'_> {
                 // Named by hand, or its captures have aged out: the membership itself is the fact.
                 rows.push(Related {
                     rel: Rel::Anchors,
+                    heading: Rel::Anchors.heading(outgoing),
                     outgoing,
                     node: other,
                     count: 1,
@@ -754,6 +848,7 @@ impl Query<'_> {
             let title: String = r.get(2)?;
             out.push(Related {
                 rel: Rel::CopiedFrom,
+                heading: Rel::CopiedFrom.heading(false),
                 outgoing: false,
                 node: capture_ref(clip, "clipboard", &title),
                 count: 1,
@@ -782,6 +877,7 @@ struct IndexedFile {
 fn row(rel: Rel, outgoing: bool, node: NodeRef, count: i64, evidence: Vec<String>) -> Related {
     Related {
         rel,
+        heading: rel.heading(outgoing),
         outgoing,
         node,
         count,
@@ -2274,5 +2370,122 @@ mod tests {
         ] {
             assert!(seen.contains(&rel), "{rel:?} never produced a row");
         }
+    }
+
+    // ------------------------------------------------------------ /api/related
+
+    #[test]
+    fn lookup_by_name_gives_subject_alternatives_and_relations() {
+        let w = world();
+        let a = lookup(
+            &w.s,
+            &Lookup {
+                name: Some("CLAIM-482".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .expect("found");
+        assert_eq!(
+            (a.subject.kind.as_str(), a.subject.key.as_str()),
+            ("ticket", "claim-482")
+        );
+        assert_eq!(a.alternatives.len(), 1);
+        assert_eq!(a.alternatives[0].kind, "thread");
+        assert!(a.related.iter().any(|r| r.rel == Rel::DiscussedIn));
+        let v = serde_json::to_value(&a).unwrap();
+        let first = &v["related"][0];
+        assert_eq!(first["rel"], "mentions");
+        assert_eq!(first["heading"], "Mentioned in");
+        assert!(first["evidence"][0].as_str().unwrap().starts_with('#'));
+        assert!(first.get("minutes").is_none());
+
+        // rels and limit narrow it; unknown relation names are ignored unless none is left.
+        let q = Lookup {
+            name: Some("claim-482".into()),
+            rels: Some("mentions, nonsense".into()),
+            limit: Some(1),
+            ..Default::default()
+        };
+        let a = lookup(&w.s, &q).unwrap().unwrap();
+        assert_eq!(a.related.len(), 1);
+        let q = Lookup {
+            name: Some("claim-482".into()),
+            rels: Some("nonsense".into()),
+            ..Default::default()
+        };
+        assert!(lookup(&w.s, &q).is_err());
+    }
+
+    #[test]
+    fn lookup_by_id_and_misses() {
+        let w = world();
+        let Subject::Node(id) = node(&w.s, "document", "q3 pricing.docx") else {
+            unreachable!()
+        };
+        let a = lookup(
+            &w.s,
+            &Lookup {
+                node: Some(id),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(a.subject.label, "Q3 pricing.docx");
+        assert!(a.alternatives.is_empty());
+        let a = lookup(
+            &w.s,
+            &Lookup {
+                thread: Some(w.thread),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(a.subject.kind, "thread");
+        for q in [
+            Lookup {
+                name: Some("no such thing".into()),
+                ..Default::default()
+            },
+            Lookup {
+                node: Some(9_999),
+                ..Default::default()
+            },
+            Lookup {
+                thread: Some(9_999),
+                ..Default::default()
+            },
+            Lookup {
+                commit: Some("0123456789".into()),
+                ..Default::default()
+            },
+            Lookup::default(),
+        ] {
+            assert!(lookup(&w.s, &q).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn lookup_by_commit_prefix() {
+        let w = code_world();
+        let a = lookup(
+            &w.s,
+            &Lookup {
+                commit: Some(SHA[..8].into()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            (a.subject.kind.as_str(), a.subject.key.as_str()),
+            ("commit", SHA)
+        );
+        assert!(a
+            .related
+            .iter()
+            .any(|r| r.rel == Rel::Modifies && r.heading == "Modifies"));
     }
 }

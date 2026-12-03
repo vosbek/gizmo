@@ -52,6 +52,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/pause", post(pause))
         .route("/api/timeline", get(timeline))
         .route("/api/top", get(top))
+        .route("/api/related", get(related))
         .route("/api/search", get(search))
         .route("/api/note", post(note))
         .route("/api/ask", post(ask))
@@ -162,6 +163,29 @@ async fn top(State(s): State<AppState>, Query(w): Query<Window>) -> ApiResult {
         .top_nodes_between(since(&w, 24), now + 1, w.limit.unwrap_or(30).min(200))
         .map_err(err)?;
     Ok(Json(json!(nodes)))
+}
+
+/// Typed relations of one subject (`graph.rs`): `?node=<id>`, `?thread=<id>`, `?commit=<sha>`
+/// or `?name=<text>`, with optional `rels=<comma list>` and `limit=<rows per relation>`.
+async fn related(State(s): State<AppState>, Query(q): Query<crate::graph::Lookup>) -> ApiResult {
+    let store = s.store.clone();
+    let answer = tokio::task::spawn_blocking(move || {
+        let known = crate::graph::lookup(&store, &q);
+        (known, q)
+    })
+    .await
+    .map_err(|e| err(e.into()))?;
+    match answer {
+        (Ok(Some(a)), _) => Ok(Json(json!(a))),
+        (Ok(None), q) => Err((
+            StatusCode::NOT_FOUND,
+            match q.name {
+                Some(name) => format!("Nothing matches '{name}'"),
+                None => "Nothing matches".to_string(),
+            },
+        )),
+        (Err(e), _) => Err((StatusCode::BAD_REQUEST, format!("{e:#}"))),
+    }
 }
 
 #[derive(Deserialize)]

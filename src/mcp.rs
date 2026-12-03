@@ -83,11 +83,17 @@ fn tools() -> Value {
             }}
         },
         {
-            "name": "gizmo_entity",
-            "description": "Everything connected to one thing in the user's knowledge graph (a repo, file, ticket, PR, error, \
-                            person or topic): neighbors by strength and recent mentions.",
+            "name": "gizmo_related",
+            "description": "Typed relations for one thing the user works on (a file, symbol, ticket, branch, commit, error, \
+                            document, design, conversation, meeting, person or work thread): which thread it is part of, where \
+                            it was discussed and with whom, which commits changed it, which agent sessions edited it, what it \
+                            defines, calls and changes with. Each line cites its evidence (#id is a capture; open it with gizmo_search).",
             "inputSchema": {"type": "object", "required": ["name"], "properties": {
-                "name": {"type": "string", "description": "e.g. 'claims-api', 'DEVXP-123', 'ClaimService.java'"}
+                "name": {"type": "string", "description": "src/ocr.rs, Gate.allow, CLAIM-482, a commit SHA, an error name, a document or person"},
+                "relations": {"type": "array", "description": "Only these relations. Default: all.",
+                              "items": {"enum": crate::graph::Rel::ALL.map(crate::graph::Rel::name)}},
+                "cwd": {"type": "string", "description": "Working directory. Reserved: names resolve across all repos for now."},
+                "limit": {"type": "number", "description": "Rows per relation. Default 10."}
             }}
         },
         {
@@ -224,39 +230,32 @@ async fn call(client: &Client, name: &str, args: &Value) -> Result<String> {
                 s
             })
         }
-        "gizmo_entity" => {
-            let name = args["name"].as_str().unwrap_or_default();
-            let r = client
-                .get(&format!("/api/search?q={}", urlencode(name)))
-                .await?;
-            let Some(node) = r["nodes"].as_array().and_then(|a| a.first()).cloned() else {
-                return Ok(format!("No graph node matches '{name}'. Try gizmo_search."));
-            };
-            let c = client.get(&format!("/api/node/{}", node["id"])).await?;
-            let mut s = format!(
-                "# {} ({})\n\n## Connected to\n",
-                node["label"].as_str().unwrap_or(""),
-                node["kind"].as_str().unwrap_or("")
+        "gizmo_related" => {
+            let name = args["name"].as_str().unwrap_or_default().trim();
+            if name.is_empty() {
+                anyhow::bail!("name is empty");
+            }
+            let mut path = format!(
+                "/api/related?name={}&limit={}",
+                urlencode(name),
+                args["limit"].as_f64().unwrap_or(10.0).clamp(1.0, 50.0) as usize
             );
-            for n in c["neighbors"].as_array().into_iter().flatten() {
-                let _ = writeln!(
-                    s,
-                    "- {}: {}",
-                    n["kind"].as_str().unwrap_or(""),
-                    n["label"].as_str().unwrap_or("")
-                );
+            let rels: Vec<&str> = args["relations"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|r| r.as_str())
+                .collect();
+            if !rels.is_empty() {
+                path.push_str(&format!("&rels={}", urlencode(&rels.join(","))));
             }
-            let _ = writeln!(s, "\n## Recent mentions");
-            for e in c["events"].as_array().into_iter().flatten() {
-                let _ = writeln!(
-                    s,
-                    "- [#{}] {} — {}",
-                    e["id"],
-                    e["kind"].as_str().unwrap_or(""),
-                    e["title"].as_str().unwrap_or("")
-                );
+            match client.get(&path).await {
+                Ok(v) => Ok(render_related(&v)),
+                Err(e) if is_status(&e, 404) => Ok(format!(
+                    "Nothing in Gizmo matches '{name}'. Try gizmo_search for captured text."
+                )),
+                Err(e) => Err(e),
             }
-            Ok(s)
         }
         "gizmo_save_note" => {
             let text = args["text"].as_str().unwrap_or_default();
@@ -273,6 +272,77 @@ async fn call(client: &Client, name: &str, args: &Value) -> Result<String> {
         }
         other => anyhow::bail!("unknown tool {other}"),
     }
+}
+
+fn is_status(e: &anyhow::Error, code: u16) -> bool {
+    e.downcast_ref::<reqwest::Error>()
+        .and_then(|e| e.status())
+        .is_some_and(|s| s.as_u16() == code)
+}
+
+/// An `/api/related` answer as text for an agent: a header, then one section per relation,
+/// each line a related thing with its count and the evidence for it.
+fn render_related(v: &Value) -> String {
+    let text = |v: &Value| v.as_str().unwrap_or("").to_string();
+    let named = |n: &Value| {
+        let kind = text(&n["kind"]);
+        // Captures and apps are described by their label alone.
+        if matches!(kind.as_str(), "capture" | "app" | "") {
+            text(&n["label"])
+        } else {
+            format!("{} ({kind})", text(&n["label"]))
+        }
+    };
+    let mut s = format!(
+        "# {} ({})\n",
+        text(&v["subject"]["label"]),
+        text(&v["subject"]["kind"])
+    );
+    let others: Vec<String> = v["alternatives"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(named)
+        .collect();
+    if !others.is_empty() {
+        let _ = writeln!(s, "Also matches: {}", others.join(", "));
+    }
+    let mut heading = String::new();
+    for r in v["related"].as_array().into_iter().flatten() {
+        let h = text(&r["heading"]);
+        if h != heading {
+            let _ = writeln!(s, "\n## {h}");
+            heading = h;
+        }
+        let _ = write!(
+            s,
+            "- {} — {}×",
+            named(&r["node"]),
+            r["count"].as_i64().unwrap_or(1)
+        );
+        if let Some(m) = r["minutes"].as_i64() {
+            let _ = write!(s, " · {m} min");
+        }
+        let evidence: Vec<String> = r["evidence"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(text)
+            .collect();
+        let _ = write!(s, " · {}", evidence.join(" "));
+        if r["derived"].as_bool().unwrap_or(false) {
+            s.push_str(if r["rel"] == "calls" {
+                " (name-based)"
+            } else {
+                " (probable)"
+            });
+        }
+        s.push('\n');
+    }
+    if heading.is_empty() {
+        s.push_str("\nNo relations recorded yet.\n");
+    }
+    s
 }
 
 fn urlencode(s: &str) -> String {
@@ -307,7 +377,7 @@ pub async fn serve(port: u16) -> Result<()> {
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "gizmo", "version": env!("CARGO_PKG_VERSION")},
                 "instructions": "Gizmo records what this user works on (windows, clipboard, notes, commits) \
-                                 into a local knowledge graph. Use it to recover context the user didn't type."
+                                 into a local work graph. Use it to recover context the user didn't type."
             })),
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({"tools": tools()})),
@@ -334,4 +404,96 @@ pub async fn serve(port: u16) -> Result<()> {
         out.flush().await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tools_list_has_related_not_entity() {
+        let tools = tools();
+        let names: Vec<&str> = tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert!(names.contains(&"gizmo_related"), "{names:?}");
+        assert!(!names.contains(&"gizmo_entity"), "{names:?}");
+        // The relations an agent may ask for are exactly this release's vocabulary.
+        let related = tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "gizmo_related")
+            .unwrap();
+        let schema = &related["inputSchema"];
+        assert_eq!(schema["required"], json!(["name"]));
+        let offered: Vec<&str> = schema["properties"]["relations"]["items"]["enum"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        let all: Vec<&str> = crate::graph::Rel::ALL.iter().map(|r| r.name()).collect();
+        assert_eq!(offered, all);
+        for p in ["name", "relations", "cwd", "limit"] {
+            assert!(schema["properties"][p].is_object(), "{p}");
+        }
+    }
+
+    #[test]
+    fn related_renders_sections_with_evidence() {
+        let v = json!({
+            "subject": {"kind": "file", "key": "ocr.rs", "label": "ocr.rs", "id": 7},
+            "alternatives": [{"kind": "page", "key": "ocr.rs", "label": "ocr.rs", "id": 9}],
+            "related": [
+                {"rel": "part_of", "heading": "Part of", "outgoing": true, "count": 12, "last": 1,
+                 "node": {"kind": "thread", "key": "3", "label": "gizmo · ocr", "id": 3},
+                 "evidence": ["#412", "#388"], "derived": false},
+                {"rel": "worked_on", "heading": "Worked on in", "outgoing": false, "count": 2, "last": 1,
+                 "node": {"kind": "app", "key": "vs code", "label": "VS Code", "id": null},
+                 "evidence": ["#401"], "derived": false, "minutes": 42},
+                {"rel": "calls", "heading": "Calls", "outgoing": true, "count": 1, "last": 0,
+                 "node": {"kind": "symbol", "key": "gizmo/src/ocr.rs#gate.allow", "label": "Gate.allow", "id": null},
+                 "evidence": ["code index (name-based)"], "derived": true},
+                {"rel": "calls", "heading": "Called by", "outgoing": false, "count": 3, "last": 0,
+                 "node": {"kind": "symbol", "key": "k", "label": "OcrWorker.read", "id": null},
+                 "evidence": ["code index (name-based)"], "derived": true},
+                {"rel": "mentions", "heading": "Mentioned in", "outgoing": false, "count": 1, "last": 1,
+                 "node": {"kind": "capture", "key": "#5", "label": "a note", "id": null},
+                 "evidence": ["#5"], "derived": true}
+            ]
+        });
+        let s = render_related(&v);
+        let lines: Vec<&str> = s.lines().collect();
+        assert_eq!(lines[0], "# ocr.rs (file)");
+        assert!(s.contains("Also matches: ocr.rs (page)"), "{s}");
+        assert!(
+            s.contains("\n## Part of\n- gizmo · ocr (thread) — 12× · #412 #388\n"),
+            "{s}"
+        );
+        assert!(
+            s.contains("\n## Worked on in\n- VS Code — 2× · 42 min · #401\n"),
+            "{s}"
+        );
+        assert!(
+            s.contains(
+                "\n## Calls\n- Gate.allow (symbol) — 1× · code index (name-based) (name-based)\n"
+            ),
+            "{s}"
+        );
+        assert!(
+            s.contains("\n## Called by\n- OcrWorker.read (symbol) — 3× ·"),
+            "{s}"
+        );
+        assert!(s.contains("- a note — 1× · #5 (probable)"), "{s}");
+        // Nothing related: say so rather than print an empty page.
+        let empty = json!({"subject": {"kind": "ticket", "key": "x-1", "label": "X-1"}, "alternatives": [], "related": []});
+        assert_eq!(
+            render_related(&empty),
+            "# X-1 (ticket)\n\nNo relations recorded yet.\n"
+        );
+    }
 }
