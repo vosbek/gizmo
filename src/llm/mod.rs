@@ -56,35 +56,6 @@ pub async fn build(cfg: &LlmConfig) -> Result<Arc<dyn Llm>> {
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[cfg(windows)]
-    #[test]
-    fn env_var_reads_the_saved_user_environment() {
-        // TEMP is always in HKCU\Environment; a name nobody sets is absent.
-        assert!(saved_user_env("TEMP").is_some());
-        assert_eq!(env_var("GIZMO_SURELY_UNSET_VAR_8F3A"), None);
-    }
-
-    #[tokio::test]
-    async fn http_client_gives_up_on_a_server_that_never_answers() {
-        // Accepts the connection, never responds: without a timeout this hangs forever.
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            let _held = listener.accept().await;
-            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
-        });
-        let client = http_client(std::time::Duration::from_millis(300), false);
-        let started = std::time::Instant::now();
-        let r = client.get(format!("http://{addr}/")).send().await;
-        assert!(r.unwrap_err().is_timeout());
-        assert!(started.elapsed() < std::time::Duration::from_secs(5));
-    }
-}
-
 /// An environment variable, falling back on Windows to the user's saved environment
 /// (HKCU\Environment). A variable set with `setx` or in Settings only reaches processes
 /// started afterwards by Explorer; Gizmo started from an older shell would miss it.
@@ -138,5 +109,34 @@ impl Llm for NoLlm {
     }
     async fn chat(&self, _: &str, _: &str) -> Result<String> {
         anyhow::bail!("no model configured — set [llm].provider in config.toml")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn env_var_reads_the_saved_user_environment() {
+        // TEMP is always in HKCU\Environment; a name nobody sets is absent.
+        assert!(saved_user_env("TEMP").is_some());
+        assert_eq!(env_var("GIZMO_SURELY_UNSET_VAR_8F3A"), None);
+    }
+
+    #[tokio::test]
+    async fn http_client_gives_up_on_a_server_that_never_answers() {
+        // Accepts the connection, never responds: without a timeout this hangs forever.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _held = listener.accept().await;
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        });
+        let client = http_client(std::time::Duration::from_millis(300), false);
+        let started = std::time::Instant::now();
+        let r = client.get(format!("http://{addr}/")).send().await;
+        assert!(r.unwrap_err().is_timeout());
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }
 }
