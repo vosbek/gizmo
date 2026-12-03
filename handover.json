@@ -1,0 +1,310 @@
+{
+  "v": 1,
+  "repo": "gizmo",
+  "branch": "claude-ocr-hardening",
+  "author": "Matt",
+  "updated": 1796307995752,
+  "thread": "gizmo · claude-ocr-hardening",
+  "workstream": "",
+  "prompts": [
+    {
+      "ts": 1796272955730,
+      "by": "Claude Code",
+      "text": "i think so? this seems fine.  we want to capture more context than just code.  people will be working in teams, and email, and documents and figma and all kinds of files.  but code is one of them we want to get an ontology for.  everything else aliggns well"
+    },
+    {
+      "ts": 1796273165404,
+      "by": "Claude Code",
+      "text": "it should likely only learn from the screen they're on, orr things they post. we will not expect it to connect via apis or anything"
+    },
+    {
+      "ts": 1796273279511,
+      "by": "Claude Code",
+      "text": "names can be shared anywhere"
+    },
+    {
+      "ts": 1796273710195,
+      "by": "Claude Code",
+      "text": "go ahead and commit what we have and then have a fable 5.2 aqgent build this out. i am going to bed. i'll look for the completed app ready to be installed on a fresh machine in the morning"
+    },
+    {
+      "ts": 1796294673367,
+      "by": "Claude Code",
+      "text": "One small change. We need a setting button and we need to be able to add either api keys or a bedrock application inference profile with ssso login with auto refresh.  Also since we have a settings tab we should add other settings"
+    },
+    {
+      "ts": 1796296394748,
+      "by": "Claude Code",
+      "text": "yes thats good.  any other settings is fine around visbility or accsesiblity"
+    },
+    {
+      "ts": 1796296614830,
+      "by": "Claude Code",
+      "text": "yes thats good. but we have no acces s to aws on this machine, you will have to mock it"
+    },
+    {
+      "ts": 1796303290458,
+      "by": "Claude Code",
+      "text": "do you want to make minor art improvements? you have access to the codex cli and effects library"
+    },
+    {
+      "ts": 1796306127803,
+      "by": "Claude Code",
+      "text": "yeah fx it and resbuild it.  Also we want to make sure its very clear this tool can be used with any harness, like copilot or claude code (they all use the same paradigms).  And we want it to be clear how to install the hooks for a per repo or a per user and how to remove them per user or repo"
+    },
+    {
+      "ts": 1796306958820,
+      "by": "Claude Code",
+      "text": "ok where are we, is everything installed and rebuilt and signed? documentation and faq updated? polished? ready for more usage?"
+    },
+    {
+      "ts": 1796307226879,
+      "by": "Claude Code",
+      "text": "quit gizmo you copy it over and you start it. Why are you asking me to do this?"
+    },
+    {
+      "ts": 1796307252685,
+      "by": "Claude Code",
+      "text": "how does helper_port pick the port in config.rs"
+    },
+    {
+      "ts": 1796307587779,
+      "by": "Claude Code",
+      "text": "why is it runni9ng at a local host and also in my system tray"
+    },
+    {
+      "ts": 1796307695113,
+      "by": "Claude Code",
+      "text": "so do we have to have the localhost server open or can we work just in the app in the systemn tray"
+    },
+    {
+      "ts": 1796307995752,
+      "by": "Claude Code",
+      "text": "so are we in a good state? is this pushed remotely? everything updated?"
+    }
+  ],
+  "edits": [
+    {
+      "path": "README.md",
+      "count": 6
+    },
+    {
+      "path": "C:/Users/vcgoa/AppData/Local/Temp/claude/9a2912af5fa767e2/aebbac78-6c84-42a2-92bb-019cc2b77f64/scratchpad/smoke.sh",
+      "count": 3
+    },
+    {
+      "path": "docs/superpowers/specs/2026-12-02-work-graph-design.md",
+      "count": 3
+    },
+    {
+      "path": "scripts/verify.mjs",
+      "count": 3
+    },
+    {
+      "path": "scripts/review-html.mjs",
+      "count": 2
+    },
+    {
+      "path": "src/gitcap.rs",
+      "count": 2
+    },
+    {
+      "path": "src/graph.rs",
+      "count": 2
+    },
+    {
+      "path": ".superpowers/sdd/2026-12-03-settings/task-1-report.md",
+      "count": 1
+    },
+    {
+      "path": ".superpowers/sdd/2026-12-03-settings/task-2-report.md",
+      "count": 1
+    },
+    {
+      "path": ".superpowers/sdd/2026-12-03-settings/task-3-report.md",
+      "count": 1
+    },
+    {
+      "path": ".superpowers/sdd/2026-12-03-settings/task-4-report.md",
+      "count": 1
+    },
+    {
+      "path": ".superpowers/sdd/2026-12-03-settings/task-5-report.md",
+      "count": 1
+    },
+    {
+      "path": "C:/Users/vcgoa/.claude/projects/C--devl-workspace-gizmo/memory/gizmo-team-threads.md",
+      "count": 1
+    },
+    {
+      "path": "C:/Users/vcgoa/AppData/Local/Temp/claude/9a2912af5fa767e2/aebbac78-6c84-42a2-92bb-019cc2b77f64/scratchpad/calls.py",
+      "count": 1
+    },
+    {
+      "path": "C:/Users/vcgoa/AppData/Local/Temp/claude/9a2912af5fa767e2/aebbac78-6c84-42a2-92bb-019cc2b77f64/scratchpad/design.md",
+      "count": 1
+    },
+    {
+      "path": "C:/Users/vcgoa/AppData/Local/Temp/claude/9a2912af5fa767e2/aebbac78-6c84-42a2-92bb-019cc2b77f64/scratchpad/fix1.py",
+      "count": 1
+    },
+    {
+      "path": "C:/Users/vcgoa/AppData/Local/Temp/claude/9a2912af5fa767e2/aebbac78-6c84-42a2-92bb-019cc2b77f64/scratchpad/fix2.py",
+      "count": 1
+    },
+    {
+      "path": "C:/Users/vcgoa/AppData/Local/Temp/claude/9a2912af5fa767e2/aebbac78-6c84-42a2-92bb-019cc2b77f64/scratchpad/mutate.sh",
+      "count": 1
+    },
+    {
+      "path": "C:/Users/vcgoa/AppData/Local/Temp/claude/9a2912af5fa767e2/aebbac78-6c84-42a2-92bb-019cc2b77f64/scratchpad/splice.py",
+      "count": 1
+    },
+    {
+      "path": "C:/Users/vcgoa/AppData/Local/Temp/claude/9a2912af5fa767e2/aebbac78-6c84-42a2-92bb-019cc2b77f64/scratchpad/sso_impl.rs",
+      "count": 1
+    },
+    {
+      "path": "docs/graph-review.md",
+      "count": 1
+    },
+    {
+      "path": "docs/overnight-report.md",
+      "count": 1
+    },
+    {
+      "path": "docs/superpowers/plans/2026-12-02-work-graph-release-1.md",
+      "count": 1
+    },
+    {
+      "path": "docs/superpowers/plans/2026-12-03-settings.md",
+      "count": 1
+    },
+    {
+      "path": "docs/superpowers/specs/2026-12-03-settings-design.md",
+      "count": 1
+    },
+    {
+      "path": "examples/aws_mock.rs",
+      "count": 1
+    },
+    {
+      "path": "src/code/index.rs",
+      "count": 1
+    },
+    {
+      "path": "src/config.rs",
+      "count": 1
+    },
+    {
+      "path": "src/server.rs",
+      "count": 1
+    },
+    {
+      "path": "src/setup.rs",
+      "count": 1
+    }
+  ],
+  "commits": [
+    {
+      "ts": 1796275455411,
+      "by": "Matt",
+      "text": "vosbek/gizmo: Docs and Help for the work graph"
+    },
+    {
+      "ts": 1796275623333,
+      "by": "Matt",
+      "text": "vosbek/gizmo: Related lookup: a partial name matches a symbol by its own name; Morning install from dist\\gizmo.exe"
+    },
+    {
+      "ts": 1796276395234,
+      "by": "Matt",
+      "text": "vosbek/gizmo: Review fixes: callers survive the relation cap; migration keeps unread conversations; Outlook folders and message windows"
+    },
+    {
+      "ts": 1796276582461,
+      "by": "Matt",
+      "text": "vosbek/gizmo: Overnight report, install path fix, Graph screenshot"
+    },
+    {
+      "ts": 1796296497515,
+      "by": "Matt",
+      "text": "vosbek/gizmo: Settings: design and implementation plan"
+    },
+    {
+      "ts": 1796296638647,
+      "by": "Matt",
+      "text": "vosbek/gizmo: Settings plan: mock AWS end to end"
+    },
+    {
+      "ts": 1796296903565,
+      "by": "Matt",
+      "text": "vosbek/gizmo: Model held in a swappable slot; Anthropic key in Credential Manager"
+    },
+    {
+      "ts": 1796297537918,
+      "by": "Matt",
+      "text": "vosbek/gizmo: Settings API: read, validate, save, live model switch, restart"
+    },
+    {
+      "ts": 1796297793575,
+      "by": "Matt",
+      "text": "vosbek/gizmo: Settings: save the user's config, not the policy-applied one"
+    },
+    {
+      "ts": 1796299097183,
+      "by": "Matt",
+      "text": "vosbek/gizmo: Bedrock: AWS SSO sign-in in the app, standard token cache, auto refresh by the SDK"
+    },
+    {
+      "ts": 1796299627735,
+      "by": "Matt",
+      "text": "vosbek/gizmo: SSO: offline is not expired, serialized refresh, sign-out"
+    },
+    {
+      "ts": 1796300821988,
+      "by": "Matt",
+      "text": "vosbek/gizmo: Settings page: model sign-in, all options, appearance and accessibility"
+    },
+    {
+      "ts": 1796301460757,
+      "by": "Matt",
+      "text": "vosbek/gizmo: Settings: focus rings, placeholder ARN, fresher status, a11y"
+    },
+    {
+      "ts": 1796301828696,
+      "by": "Matt",
+      "text": "vosbek/gizmo: Settings: restart bar forgets the save prompt; Bedrock embeddings without a chat profile"
+    },
+    {
+      "ts": 1796301866016,
+      "by": "Matt",
+      "text": "vosbek/gizmo: Docs for Settings"
+    },
+    {
+      "ts": 1796302979450,
+      "by": "Matt",
+      "text": "vosbek/gizmo: Settings fix wave: origin guard, one window across restarts, port file"
+    },
+    {
+      "ts": 1796304806021,
+      "by": "Matt",
+      "text": "vosbek/gizmo: Art: generated drawings for every slot, Threads and Settings art, edge fade"
+    },
+    {
+      "ts": 1796306473738,
+      "by": "Matt",
+      "text": "vosbek/gizmo: Hooks: install and remove per user or per repo, for any agent; port file checks its process"
+    },
+    {
+      "ts": 1796306507068,
+      "by": "Matt",
+      "text": "vosbek/gizmo: cargo fmt"
+    },
+    {
+      "ts": 1796307027717,
+      "by": "Matt",
+      "text": "vosbek/gizmo: Docs: hook FAQ (which agents, user vs repo, removing), fresh screenshots, roadmap tidy"
+    }
+  ]
+}
