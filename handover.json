@@ -3,15 +3,10 @@
   "repo": "gizmo",
   "branch": "claude-ocr-hardening",
   "author": "Matt",
-  "updated": 1796308534018,
+  "updated": 1796308743474,
   "thread": "gizmo · claude-ocr-hardening",
   "workstream": "",
   "prompts": [
-    {
-      "ts": 1796273165404,
-      "by": "Claude Code",
-      "text": "it should likely only learn from the screen they're on, orr things they post. we will not expect it to connect via apis or anything"
-    },
     {
       "ts": 1796273279511,
       "by": "Claude Code",
@@ -81,6 +76,11 @@
       "ts": 1796308325146,
       "by": "Claude Code",
       "text": "can we make sure the readme is up to date with images from coded on how this works and runs and value prop? diagrams?"
+    },
+    {
+      "ts": 1796308599299,
+      "by": "Claude Code",
+      "text": "fix the readme it has things like morning install.  this is not how you would sell a product.  Also we want shield.io badges on this too.  it needs a better marketing and instructions"
     }
   ],
   "edits": [
@@ -207,11 +207,6 @@
   ],
   "commits": [
     {
-      "ts": 1796276395234,
-      "by": "Matt",
-      "text": "vosbek/gizmo: Review fixes: callers survive the relation cap; migration keeps unread conversations; Outlook folders and message windows"
-    },
-    {
       "ts": 1796276582461,
       "by": "Matt",
       "text": "vosbek/gizmo: Overnight report, install path fix, Graph screenshot"
@@ -305,6 +300,11 @@
       "ts": 1796308534018,
       "by": "Matt",
       "text": "vosbek/gizmo: README: why Gizmo, how it runs, and diagrams"
+    },
+    {
+      "ts": 1796308743474,
+      "by": "Matt",
+      "text": "vosbek/gizmo: README as a product page; reference moves into docs/"
     }
   ]
 }
