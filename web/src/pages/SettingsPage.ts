@@ -336,6 +336,13 @@ const patchOf = (changes: Changes): { config: Record<string, unknown> } | FieldP
   return { config }
 }
 
+// The draft left once `sent` is saved: a field edited again while the save was on its way
+// keeps its newer value.
+const unsaved = (changes: Changes, sent: Changes): Changes =>
+  Object.fromEntries(
+    Object.entries(changes).filter(([path, v]) => !(path in sent) || JSON.stringify(sent[path]) !== JSON.stringify(v))
+  )
+
 // The appearance with the draft applied, for the preview.
 const draftUi = (saved: UiSettings, changes: Changes): UiSettings => {
   const pick = <K extends keyof UiSettings>(k: K): UiSettings[K] => {
@@ -389,6 +396,8 @@ const when = (iso: string | undefined): string =>
 
 const SettingsPageModel = Schema.Struct({
   changes: Schema.Record(Schema.String, FieldValue),
+  // The changes in the save on its way, so edits typed meanwhile survive its success.
+  sending: Schema.Record(Schema.String, FieldValue),
   problem: Schema.NullOr(FieldProblem),
   saved: Schema.NullOr(SaveResult),
   keyDraft: Schema.Redacted(Schema.String),
@@ -429,6 +438,7 @@ export const SettingsPage = Html.component({
 }).make({
   init: () => ({
     changes: {},
+    sending: {},
     problem: null,
     saved: null,
     keyDraft: empty,
@@ -457,19 +467,22 @@ export const SettingsPage = Html.component({
     ClickedSave: ($) => {
       const patch = patchOf($.model.changes)
       if ("field" in patch) return $.evolve({ problem: patch })
-      return $.evolve({ problem: null, saved: null }).run(SaveSettings.make({ config: patch.config }))
+      return $.evolve({ sending: $.model.changes, problem: null, saved: null })
+        .run(SaveSettings.make({ config: patch.config }))
     },
     ClickedDiscard: ($) => {
       const s = settingsOf($.queries.settings)
       const step = $.evolve({ changes: {}, problem: null, confirmRestart: false })
       return s === null ? step : step.emit(SettingsPageEvents.PreviewedAppearance({ ui: s.config.ui }))
     },
-    SucceededSave: ($, saved) =>
-      $.model.restartAfterSave
-        ? $.evolve({ changes: {}, problem: null, saved, restartAfterSave: false, restarting: true, restartError: null })
+    SucceededSave: ($, saved) => {
+      const changes = unsaved($.model.changes, $.model.sending)
+      return $.model.restartAfterSave
+        ? $.evolve({ changes, sending: {}, problem: null, saved, restartAfterSave: false, restarting: true, restartError: null })
           .run(RestartGizmo.make({}))
-        : $.evolve({ changes: {}, problem: null, saved, confirmRestart: false }),
-    FailedSave: ($, problem) => $.evolve({ problem, restartAfterSave: false }),
+        : $.evolve({ changes, sending: {}, problem: null, saved, confirmRestart: false })
+    },
+    FailedSave: ($, problem) => $.evolve({ sending: {}, problem, restartAfterSave: false }),
     UpdatedKey: ($, { value }) => $.evolve({ keyDraft: value, keyNote: null }),
     ClickedSaveKey: ($) =>
       Redacted.value($.model.keyDraft).trim() === ""
@@ -528,7 +541,7 @@ export const SettingsPage = Html.component({
     ClickedSaveAndRestart: ($) => {
       const patch = patchOf($.model.changes)
       if ("field" in patch) return $.evolve({ problem: patch, confirmRestart: false })
-      return $.evolve({ confirmRestart: false, restartAfterSave: true, problem: null, saved: null })
+      return $.evolve({ sending: $.model.changes, confirmRestart: false, restartAfterSave: true, problem: null, saved: null })
         .run(SaveSettings.make({ config: patch.config }))
     },
     ClickedRestartWithoutSaving: ($) =>
@@ -833,7 +846,10 @@ export const SettingsPage = Html.component({
           ),
           h.p.attr("id", "set-key-hint").class("hint small muted").children(
             key.set
-              ? `Using ${key.mask} from ${SOURCE_LABEL[key.source] ?? key.source}.`
+              ? key.source === "config"
+                ? `Using ${key.mask} from the api_key line in ${about?.info.config_file ?? "config.toml"}. ` +
+                  "Save the key here, then delete that line: config.toml isn't a safe place for it."
+                : `Using ${key.mask} from ${SOURCE_LABEL[key.source] ?? key.source}.`
               : "No key yet. It's kept in Windows Credential Manager, never in config.toml."
           ),
           model.keyNote !== null && h.p.class("small").attr("role", "status").children(model.keyNote)
@@ -903,8 +919,7 @@ export const SettingsPage = Html.component({
     const PrivacySection = Section("privacy", "Privacy").children(
       List("privacy.exclude_apps", "Never capture these apps", "Process names, like KeePass.exe. One per line."),
       List("privacy.exclude_title_contains", "Never capture windows whose title contains"),
-      List("privacy.redact_patterns", "Also redact text matching", "Regular expressions. One per line."),
-      Check("privacy.auto_enrich", "Send captures to the model automatically to pick out topics and people")
+      List("privacy.redact_patterns", "Also redact text matching", "Regular expressions. One per line.")
     )
     const HotkeySection = Section("hotkeys", "Hotkeys").children(
       Text("hotkeys.open", "Open Gizmo", "Like ctrl+alt+Space. Empty turns it off."),

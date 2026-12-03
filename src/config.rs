@@ -424,6 +424,30 @@ pub struct Paths {
     pub db_file: PathBuf,
 }
 
+impl Paths {
+    /// Holds the port the running Gizmo listens on, written once it's bound. A port saved in
+    /// Settings waits for a restart; until then, helpers must still reach the running one.
+    pub fn port_file(&self) -> PathBuf {
+        self.db_file.with_file_name("port")
+    }
+
+    /// The port hooks, MCP and `gizmo commit` call: the running Gizmo's, else config.toml's.
+    pub fn helper_port(&self, configured: u16) -> u16 {
+        std::fs::read_to_string(self.port_file())
+            .ok()
+            .and_then(|s| s.trim().parse::<u16>().ok())
+            .filter(|p| *p != 0)
+            .unwrap_or(configured)
+    }
+
+    /// Best effort: without the file, helpers fall back to config.toml's port.
+    pub fn record_port(&self, port: u16) {
+        if let Err(e) = std::fs::write(self.port_file(), port.to_string()) {
+            tracing::warn!("couldn't record the port: {e}");
+        }
+    }
+}
+
 /// Where config and data live. `GIZMO_HOME=<folder>` puts both in one folder (config.toml,
 /// data\gizmo.db, data\logs), for a portable install or a second copy for testing;
 /// otherwise the per-user folders (%APPDATA%\gizmo and %LOCALAPPDATA%\gizmo on Windows).
@@ -778,6 +802,23 @@ fn check_hotkey(spec: &str) -> std::result::Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn helpers_prefer_the_running_port_to_a_saved_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = paths_in(tmp.path()).unwrap();
+        // Nothing running yet: config.toml's port.
+        assert_eq!(p.helper_port(7878), 7878);
+        // Running on 7878; Settings then saved 7900, waiting for a restart.
+        p.record_port(7878);
+        assert_eq!(p.helper_port(7900), 7878);
+        // After the restart the new one records its port.
+        p.record_port(7900);
+        assert_eq!(p.helper_port(7900), 7900);
+        // A file that isn't a port is ignored.
+        std::fs::write(p.port_file(), "nope").unwrap();
+        assert_eq!(p.helper_port(7900), 7900);
+    }
 
     #[test]
     fn gizmo_home_keeps_config_and_data_in_one_folder() {

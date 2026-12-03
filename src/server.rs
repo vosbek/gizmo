@@ -1,9 +1,10 @@
 //! Local UI + JSON API on 127.0.0.1 only. Host-header check blocks DNS-rebinding;
-//! JSON-only POSTs force a CORS preflight, which we never answer, so other sites can't drive it.
+//! JSON-only POSTs force a CORS preflight, which we never answer, and any other change from
+//! a page on another origin is refused by its `Origin` header, so other sites can't drive it.
 
 use axum::{
     extract::{Path, Query, Request, State},
-    http::{header, StatusCode},
+    http::{header, Method, StatusCode},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
     routing::{delete, get, post, put},
@@ -128,7 +129,26 @@ async fn only_localhost(State(s): State<AppState>, req: Request, next: Next) -> 
     if !ok.iter().any(|h| h == host) {
         return (StatusCode::FORBIDDEN, "bad host").into_response();
     }
+    if !same_origin_or_none(req.method(), req.headers(), s.port) {
+        return (StatusCode::FORBIDDEN, "bad origin").into_response();
+    }
     next.run(req).await
+}
+
+/// A page on another site can still send a simple POST here (`mode: "no-cors"`): the browser
+/// labels it with that site's `Origin`. Anything that changes something must come from Gizmo's
+/// own page, or from a client that sends no `Origin` at all (hooks, MCP, the CLI). GET and HEAD
+/// stay open: the restart flow probes `/api/about` on a new port from the old one.
+fn same_origin_or_none(method: &Method, headers: &axum::http::HeaderMap, port: u16) -> bool {
+    if method == Method::GET || method == Method::HEAD {
+        return true;
+    }
+    let Some(origin) = headers.get(header::ORIGIN) else {
+        return true;
+    };
+    // `Origin: null` (sandboxed frames, file pages) is someone else too.
+    let origin = origin.to_str().unwrap_or("null");
+    origin == format!("http://127.0.0.1:{port}") || origin == format!("http://localhost:{port}")
 }
 
 type ApiResult = Result<Json<serde_json::Value>, (StatusCode, String)>;
@@ -968,7 +988,20 @@ async fn put_settings(State(s): State<AppState>, Json(r): Json<SettingsReq>) -> 
     if let Err(e) = new.validate_change(&cur, &s.info.policy) {
         return (StatusCode::BAD_REQUEST, Json(e)).into_response();
     }
-    if sso_profile {
+    let path = std::path::PathBuf::from(&s.info.config_file);
+    let to_save = new.clone();
+    match tokio::task::spawn_blocking(move || to_save.save_to(&path)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => return err(e).into_response(),
+        Err(e) => return err(e.into()).into_response(),
+    }
+    let llm_changed = json!(cur.llm) != json!(new.llm);
+    *s.config.lock().unwrap_or_else(|e| e.into_inner()) = new.clone();
+    // `~/.aws/config` is touched only when the model settings change, and only once config.toml
+    // has them: a save of anything else never depends on that file. If it can't be written,
+    // the settings stay saved and the reply says why the model may not sign in.
+    let mut model_error = None;
+    if llm_changed && sso_profile {
         let (b, ctx) = (new.llm.bedrock.clone(), s.sso.clone());
         let written = tokio::task::spawn_blocking(move || {
             crate::sso::write_profile(
@@ -980,27 +1013,21 @@ async fn put_settings(State(s): State<AppState>, Json(r): Json<SettingsReq>) -> 
                 &b.region,
             )
         })
-        .await;
-        match written {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => return err(e).into_response(),
-            Err(e) => return err(e.into()).into_response(),
+        .await
+        .map_err(anyhow::Error::from)
+        .and_then(|r| r);
+        if let Err(e) = written {
+            tracing::warn!("couldn't write the sign-in profile: {e:#}");
+            model_error = Some(format!(
+                "Saved, but Gizmo couldn't write its sign-in profile to {}: {e:#}",
+                s.sso.config_file.display()
+            ));
         }
     }
-    let path = std::path::PathBuf::from(&s.info.config_file);
-    let to_save = new.clone();
-    match tokio::task::spawn_blocking(move || to_save.save_to(&path)).await {
-        Ok(Ok(())) => {}
-        Ok(Err(e)) => return err(e).into_response(),
-        Err(e) => return err(e.into()).into_response(),
+    if llm_changed {
+        let switched = switch_model(&s, &new.llm).await;
+        model_error = model_error.or(switched);
     }
-    let llm_changed = json!(cur.llm) != json!(new.llm);
-    *s.config.lock().unwrap_or_else(|e| e.into_inner()) = new.clone();
-    let model_error = if llm_changed {
-        switch_model(&s, &new.llm).await
-    } else {
-        None
-    };
     let mut out = json!({
         "restart_needed": restart_needed(&s.started, &effective(&s)),
         "model": s.assistant.llm().name(),
@@ -1203,6 +1230,98 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_gizmo_pages_or_no_origin_may_change_things() {
+        let with = |origin: Option<&str>| {
+            let mut h = axum::http::HeaderMap::new();
+            if let Some(o) = origin {
+                h.insert(header::ORIGIN, o.parse().unwrap());
+            }
+            h
+        };
+        let post = Method::POST;
+        assert!(!same_origin_or_none(
+            &post,
+            &with(Some("https://evil.example")),
+            7878
+        ));
+        assert!(!same_origin_or_none(&post, &with(Some("null")), 7878));
+        // Gizmo on another port is another origin: the restart flow only GETs there.
+        assert!(!same_origin_or_none(
+            &post,
+            &with(Some("http://127.0.0.1:7879")),
+            7878
+        ));
+        assert!(!same_origin_or_none(
+            &Method::PUT,
+            &with(Some("http://evil.example")),
+            7878
+        ));
+        assert!(same_origin_or_none(
+            &post,
+            &with(Some("http://127.0.0.1:7878")),
+            7878
+        ));
+        assert!(same_origin_or_none(
+            &post,
+            &with(Some("http://localhost:7878")),
+            7878
+        ));
+        assert!(same_origin_or_none(&post, &with(None), 7878));
+        assert!(same_origin_or_none(
+            &Method::GET,
+            &with(Some("https://evil.example")),
+            7878
+        ));
+        assert!(same_origin_or_none(
+            &Method::HEAD,
+            &with(Some("null")),
+            7878
+        ));
+    }
+
+    /// The guard as the router runs it, over a real socket.
+    #[tokio::test]
+    async fn router_refuses_a_foreign_origin_post() {
+        let tmp = tempfile::tempdir().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let c = Config::default();
+        let mut s = state_in(tmp.path(), Policy::default(), c.clone(), c);
+        s.port = port;
+        let paused = s.paused.clone();
+        tokio::spawn(async move { axum::serve(listener, router(s)).await });
+        let base = format!("http://127.0.0.1:{port}");
+        let http = reqwest::Client::new();
+        let pause = |origin: Option<String>| {
+            let mut r = http
+                .post(format!("{base}/api/pause"))
+                .json(&json!({ "paused": true }));
+            if let Some(o) = origin {
+                r = r.header("Origin", o);
+            }
+            r.send()
+        };
+        let r = pause(Some("https://evil.example".into())).await.unwrap();
+        assert_eq!(r.status(), StatusCode::FORBIDDEN);
+        assert!(
+            !paused.load(Ordering::Relaxed),
+            "a refused request changes nothing"
+        );
+        let r = pause(Some(base.clone())).await.unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        assert!(paused.load(Ordering::Relaxed));
+        let r = pause(None).await.unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        let r = http
+            .get(format!("{base}/api/status"))
+            .header("Origin", "https://evil.example")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+    }
+
+    #[test]
     fn settings_get_never_contains_key() {
         let mut cfg = Config::default();
         // The default redaction patterns mention the word "secret"; none here, so any
@@ -1398,6 +1517,46 @@ mod tests {
         assert_eq!(back.llm.bedrock.previous_aws_profile, "");
         assert_eq!(current(&s).llm.bedrock.aws_profile, "work");
         assert_eq!(std::fs::read_to_string(&aws_config).unwrap(), written);
+    }
+
+    #[tokio::test]
+    async fn an_unwritable_aws_config_never_blocks_a_save() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut saved = Config::default();
+        saved.llm.provider = "bedrock".into();
+        saved.llm.bedrock.region = "us-west-2".into();
+        saved.llm.bedrock.chat_model =
+            "arn:aws:bedrock:us-west-2:111111111111:application-inference-profile/test".into();
+        saved.llm.bedrock.sso_start_url = "https://example.awsapps.com/start".into();
+        saved.llm.bedrock.sso_region = "eu-west-1".into();
+        saved.llm.bedrock.aws_profile = crate::sso::NAME.into();
+        let s = state_in(tmp.path(), Policy::default(), saved.clone(), saved);
+        // A folder where the file should be: it can be neither read nor written.
+        let aws_config = tmp.path().join(".aws").join("config");
+        std::fs::create_dir_all(&aws_config).unwrap();
+        let toml = tmp.path().join("config.toml");
+
+        let r = put_with_aws_home(&s, tmp.path(), json!({ "ui": { "text_scale": 120 } })).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(r.into_body(), 4096).await.unwrap();
+        let out: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert!(out.get("model_error").is_none(), "{out}");
+        assert_eq!(Config::load_or_create(&toml).unwrap().ui.text_scale, 120);
+
+        // A model change is saved too; the reply says the profile couldn't be written.
+        let r = put_with_aws_home(&s, tmp.path(), json!({ "llm": { "max_tokens": 4001 } })).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(r.into_body(), 4096).await.unwrap();
+        let out: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert!(
+            out["model_error"]
+                .as_str()
+                .unwrap()
+                .contains("sign-in profile"),
+            "{out}"
+        );
+        assert_eq!(Config::load_or_create(&toml).unwrap().llm.max_tokens, 4001);
+        assert_eq!(current(&s).llm.max_tokens, 4001);
     }
 
     #[tokio::test]

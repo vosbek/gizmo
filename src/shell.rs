@@ -83,10 +83,13 @@ pub fn run(ctx: ShellCtx, open_now: bool) -> Result<()> {
                 }
             }
             Event::UserEvent(Cmd::Open) => {
-                // One window at a time: if it's still running, leave it (it raises itself).
-                let alive = window
-                    .as_mut()
-                    .is_some_and(|c| matches!(c.try_wait(), Ok(None)));
+                // One window at a time. On Windows `gizmo window` finds a running one itself,
+                // even one this process didn't start (the window outlives a restart), raises it
+                // and exits before any web engine starts; so always ask.
+                let alive = cfg!(not(windows))
+                    && window
+                        .as_mut()
+                        .is_some_and(|c| matches!(c.try_wait(), Ok(None)));
                 if !alive {
                     window = spawn_window(&ctx.url);
                 }
@@ -134,7 +137,14 @@ fn spawn_window(url: &str) -> Option<std::process::Child> {
 
 /// `gizmo window`: host the UI in a native window until it's closed, then exit.
 pub fn run_window(url: String, data_dir: std::path::PathBuf) -> Result<()> {
+    // Another window for this data folder is already up: it's been asked to come forward.
+    #[cfg(windows)]
+    let Some(only) = single::claim(&data_dir) else {
+        return Ok(());
+    };
     let event_loop = EventLoopBuilder::<()>::with_user_event().build();
+    #[cfg(windows)]
+    only.on_raise(event_loop.create_proxy());
     let open = match open_window(&event_loop, &url, &data_dir) {
         Ok(w) => w,
         Err(e) => {
@@ -153,6 +163,12 @@ pub fn run_window(url: String, data_dir: std::path::PathBuf) -> Result<()> {
                 event: WindowEvent::CloseRequested,
                 ..
             } => *control_flow = ControlFlow::Exit,
+            // A second `gizmo window` asked this one to come forward.
+            Event::UserEvent(()) => {
+                open.window.set_minimized(false);
+                open.window.set_visible(true);
+                open.window.set_focus();
+            }
             // In the background, let WebView2 drop caches and trim its working set.
             #[cfg(windows)]
             Event::WindowEvent {
@@ -170,6 +186,94 @@ pub fn run_window(url: String, data_dir: std::path::PathBuf) -> Result<()> {
             _ => {}
         }
     })
+}
+
+/// One Gizmo window per data folder, across restarts of the background process. The first
+/// `gizmo window` holds a named mutex and waits on a named event; a later one finds the mutex,
+/// sets the event and exits. Named kernel objects go away with the process that holds them,
+/// so a crashed window never blocks the next one. Scoped by data folder, so a second copy
+/// (GIZMO_HOME) keeps its own window.
+#[cfg(windows)]
+mod single {
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
+    use windows_sys::Win32::System::Threading::{
+        CreateEventW, CreateMutexW, SetEvent, WaitForSingleObject, INFINITE,
+    };
+
+    /// Held for the window's life. Raw handles as `isize` so the waiter thread can take one.
+    pub struct Only {
+        _mutex: isize,
+        event: isize,
+    }
+
+    fn name(kind: &str, dir: &std::path::Path) -> Vec<u16> {
+        // FNV-1a of the folder, lowercased: kernel object names can't contain `\`.
+        let mut h: u64 = 0xcbf29ce484222325;
+        for b in dir.to_string_lossy().to_lowercase().bytes() {
+            h = (h ^ b as u64).wrapping_mul(0x100000001b3);
+        }
+        format!("Local\\Gizmo.{kind}.{h:016x}")
+            .encode_utf16()
+            .chain(Some(0))
+            .collect()
+    }
+
+    /// `None`: a window is already open for `dir`, and it's been told to come forward.
+    pub fn claim(dir: &std::path::Path) -> Option<Only> {
+        let (mutex_name, event_name) = (name("Window", dir), name("Raise", dir));
+        // SAFETY: names are NUL-terminated; handles are checked for null, and closed on the
+        // path that gives them up (the owner's live as long as its process).
+        unsafe {
+            // The event first, so it exists by the time anyone can see the mutex.
+            let event = CreateEventW(std::ptr::null(), 0, 0, event_name.as_ptr());
+            let mutex = CreateMutexW(std::ptr::null(), 0, mutex_name.as_ptr());
+            let taken = !mutex.is_null() && GetLastError() == ERROR_ALREADY_EXISTS;
+            if taken {
+                if !event.is_null() {
+                    SetEvent(event);
+                    CloseHandle(event);
+                }
+                CloseHandle(mutex);
+                return None;
+            }
+            // Couldn't make the mutex: open a window anyway rather than none.
+            Some(Only {
+                _mutex: mutex as isize,
+                event: event as isize,
+            })
+        }
+    }
+
+    impl Only {
+        /// Posts to the window's loop each time another `gizmo window` asks it to come forward.
+        pub fn on_raise(&self, proxy: tao::event_loop::EventLoopProxy<()>) {
+            let event = self.event;
+            if event == 0 {
+                return;
+            }
+            std::thread::spawn(move || loop {
+                // SAFETY: the handle stays open for the process's life (never closed).
+                let rc = unsafe { WaitForSingleObject(event as _, INFINITE) };
+                if rc != 0 || proxy.send_event(()).is_err() {
+                    break;
+                }
+            });
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn a_second_claim_for_the_same_folder_is_refused() {
+            let dir = std::env::temp_dir().join(format!("gizmo-single-{}", std::process::id()));
+            let _first = super::claim(&dir).expect("first window");
+            assert!(super::claim(&dir).is_none(), "second window hands off");
+            assert!(
+                super::claim(&dir.join("other")).is_some(),
+                "other folder, own window"
+            );
+        }
+    }
 }
 
 /// The browser engine is created here, on demand, and torn down when the window closes.

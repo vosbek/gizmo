@@ -83,7 +83,8 @@ fn main() -> Result<()> {
     // Subcommands that talk to an already-running Gizmo.
     match args.get(1).map(String::as_str) {
         Some("mcp") | Some("commit") | Some("team-push") | Some("agent-hook") | Some("index") => {
-            let port = config::Config::load_or_create(&paths.config_file)?.port;
+            // The running Gizmo's port: a port saved in Settings applies only after a restart.
+            let port = paths.helper_port(config::Config::load_or_create(&paths.config_file)?.port);
             // Short-lived helper processes (hooks, MCP, commit): one thread is plenty.
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -365,6 +366,7 @@ fn main() -> Result<()> {
             tracing::error!("server stopped: {e}");
         }
     });
+    paths.record_port(cfg.port);
     tracing::info!("Gizmo is up at {url}");
 
     let open_now = args.iter().any(|a| a == "--open");

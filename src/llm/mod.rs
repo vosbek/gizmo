@@ -50,7 +50,11 @@ pub async fn build(cfg: &LlmConfig) -> Result<Arc<dyn Llm>> {
         "bedrock" => Arc::new(bedrock::Bedrock::new(cfg).await?),
         "local" => Arc::new(local::Local::new(cfg)),
         #[cfg(feature = "embedded")]
-        "embedded" => Arc::new(embedded::Embedded::new(cfg)?),
+        // Loading the weights is slow, synchronous work: keep it off the runtime's two workers.
+        "embedded" => {
+            let cfg = cfg.clone();
+            Arc::new(tokio::task::spawn_blocking(move || embedded::Embedded::new(&cfg)).await??)
+        }
         #[cfg(not(feature = "embedded"))]
         "embedded" => anyhow::bail!(
             "rebuild with `cargo build --release --features embedded` to host a model in-process"
