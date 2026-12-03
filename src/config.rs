@@ -381,14 +381,24 @@ impl Default for LlmConfig {
     }
 }
 
+impl BedrockConfig {
+    /// No inference profile chosen yet: empty, or the placeholder older versions wrote.
+    pub fn chat_model_unset(&self) -> bool {
+        let m = self.chat_model.trim();
+        m.is_empty() || m.ends_with("/REPLACE_ME")
+    }
+}
+
+/// What Bedrock says when there's no inference profile to call.
+pub const NO_INFERENCE_PROFILE: &str =
+    "Set an inference profile first: in Settings, under Model, paste your application inference profile ARN.";
+
 impl Default for BedrockConfig {
     fn default() -> Self {
         Self {
             region: "us-east-1".into(),
             aws_profile: String::new(),
-            chat_model:
-                "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/REPLACE_ME"
-                    .into(),
+            chat_model: String::new(),
             embed_model: String::new(),
             fold_system_prompt: false,
             sso_start_url: String::new(),

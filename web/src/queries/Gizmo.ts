@@ -8,6 +8,7 @@ import {
   EventsTag,
   FocusStats,
   Handover,
+  ModelTag,
   RelatedResponse,
   Resume,
   SearchResults,
@@ -27,7 +28,8 @@ export class GetStatus extends Query.Service<GetStatus>()("gizmo/GetStatus", {
   success: Status,
   error: ApiError,
   staleTime: "5 seconds",
-  refetchInterval: "15 seconds"
+  refetchInterval: "15 seconds",
+  tags: [ModelTag]
 }) {
   static readonly layer = this.toLayer(() => getJson<Status>("/api/status"))
 }
@@ -145,7 +147,7 @@ export class GetAbout extends Query.Service<GetAbout>()("gizmo/GetAbout", {
   success: About,
   error: ApiError,
   staleTime: "30 seconds",
-  tags: [AboutTag]
+  tags: [AboutTag, ModelTag]
 }) {
   static readonly layer = this.toLayer(() => getJson<About>("/api/about"))
 }

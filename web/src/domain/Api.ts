@@ -295,6 +295,9 @@ export const Settings = Schema.Struct({
 })
 export type Settings = typeof Settings.Type
 export const SettingsTag = Query.Tag("settings")
+// The model in use (GET /api/status, GET /api/about): refetched when settings, the key or the
+// AWS sign-in change it.
+export const ModelTag = Query.Tag("model")
 
 // GET /api/llm/sso/status (src/sso.rs `Status`).
 export const SsoStatus = Schema.Struct({

@@ -1049,6 +1049,16 @@ async fn put_key(State(s): State<AppState>, Json(r): Json<KeyReq>) -> Response {
 
 /// "Test connection": one tiny call to the current model, only when the user clicks.
 async fn test_model(State(s): State<AppState>) -> ApiResult {
+    let cfg = current(&s);
+    if cfg.llm.provider == "bedrock" && cfg.llm.bedrock.chat_model_unset() {
+        // Nothing to call: say what's missing rather than sending a request.
+        return Ok(Json(json!({
+            "ok": false,
+            "model": "bedrock",
+            "ms": 0,
+            "error": crate::config::NO_INFERENCE_PROFILE,
+        })));
+    }
     let llm = s.assistant.llm();
     let started = std::time::Instant::now();
     let r = tokio::time::timeout(crate::llm::CALL_TIMEOUT, llm.chat("Reply with OK.", "OK?")).await;
@@ -1338,6 +1348,7 @@ mod tests {
 
         let bedrock = json!({
             "region": "us-west-2",
+            "chat_model": "arn:aws:bedrock:us-west-2:111111111111:application-inference-profile/test",
             "sso_region": "eu-west-1",
             "sso_start_url": url,
             "sso_account_id": "111111111111",
@@ -1470,6 +1481,24 @@ mod tests {
         assert!(!use_sso_profile(&mut new, &cur));
         assert_eq!(new.llm.bedrock.aws_profile, "work");
         assert_eq!(new.llm.bedrock.previous_aws_profile, "");
+    }
+
+    #[tokio::test]
+    async fn testing_bedrock_without_an_inference_profile_says_so_without_calling() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut c = Config::default();
+        c.llm.provider = "bedrock".into();
+        assert!(c.llm.bedrock.chat_model_unset());
+        let s = state_in(tmp.path(), Policy::default(), c.clone(), c);
+        let Json(r) = test_model(State(s.clone())).await.unwrap();
+        assert_eq!(r["ok"], false);
+        assert_eq!(r["error"], crate::config::NO_INFERENCE_PROFILE);
+        // The placeholder older versions wrote counts as not set.
+        s.config.lock().unwrap().llm.bedrock.chat_model =
+            "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/REPLACE_ME"
+                .into();
+        let Json(r) = test_model(State(s)).await.unwrap();
+        assert_eq!(r["error"], crate::config::NO_INFERENCE_PROFILE);
     }
 
     #[tokio::test]

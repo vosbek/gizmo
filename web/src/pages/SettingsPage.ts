@@ -7,6 +7,7 @@ import {
   EventsTag,
   FieldProblem,
   KeyState,
+  ModelTag,
   Settings,
   SettingsTag,
   SsoStatus,
@@ -71,6 +72,10 @@ export const SettingsPageMessage = UiSchema.TaggedEnum({
   PickedAccount: { id: Schema.String, roles: Schema.Array(Schema.String) },
   PickedRole: { role: Schema.String },
   ClickedRestart: {},
+  ClickedSaveAndRestart: {},
+  ClickedRestartWithoutSaving: {},
+  ClickedCancelRestart: {},
+  SucceededRestart: {},
   FailedRestart: { reason: Schema.String },
   ClickedAutostart: { on: Schema.Boolean },
   ClickedOpenLogs: {},
@@ -92,7 +97,7 @@ export class SaveSettings extends Command.Service<SaveSettings>()("gizmo/SaveSet
   args: { config: Schema.Unknown },
   success: SettingsPageMessage,
   mode: "switch",
-  invalidates: () => [SettingsTag, AboutTag]
+  invalidates: () => [SettingsTag, AboutTag, ModelTag]
 }) {
   static readonly layer = this.toLayer(({ config }) =>
     putJson<typeof SaveResult.Type>("/api/settings", { config }).pipe(
@@ -113,7 +118,7 @@ export class SaveKey extends Command.Service<SaveKey>()("gizmo/SaveKey", {
   args: { key: Schema.Redacted(Schema.String) },
   success: SettingsPageMessage,
   mode: "switch",
-  invalidates: () => [SettingsTag]
+  invalidates: () => [SettingsTag, ModelTag]
 }) {
   static readonly layer = this.toLayer(({ key }) =>
     putJson<KeyState>("/api/llm/key", { key: Redacted.value(key) }).pipe(
@@ -176,7 +181,8 @@ export class CancelSso extends Command.Service<CancelSso>()("gizmo/CancelSso", {
 
 export class SignOutSso extends Command.Service<SignOutSso>()("gizmo/SignOutSso", {
   success: SettingsPageMessage,
-  mode: "switch"
+  mode: "switch",
+  invalidates: () => [ModelTag]
 }) {
   static readonly layer = this.toLayer(() =>
     postJson<SsoStatus>("/api/llm/sso/signout").pipe(
@@ -217,7 +223,7 @@ export class RestartGizmo extends Command.Service<RestartGizmo>()("gizmo/Restart
       for (let i = 0; i < 120; i++) {
         if (yield* answers(url)) {
           location.assign(`${url}/${location.hash}`)
-          return SettingsPageMessage.FailedRestart({ reason: "" })
+          return SettingsPageMessage.SucceededRestart()
         }
         yield* Effect.sleep("500 millis")
       }
@@ -253,8 +259,9 @@ export class ChangeInstall extends Command.Service<ChangeInstall>()("gizmo/Chang
   })
 }
 
-// AWS sign-in status: every 2 s while a sign-in waits for approval, every 30 s while AWS can't be
-// reached (one check can take ~10 s), otherwise once.
+// AWS sign-in status, only while Settings is the page shown: every 2 s while a sign-in waits for
+// approval, every 30 s while AWS can't be reached (one check can take ~10 s), every 5 minutes
+// while signed in, otherwise once. Each start (such as coming back to Settings) checks at once.
 const pollSso = (mode: string): Stream.Stream<SettingsPageMessage> => {
   const check = getJson<SsoStatus>("/api/llm/sso/status").pipe(
     Effect.map((status) => SettingsPageMessage.PolledSso({ status })),
@@ -264,6 +271,8 @@ const pollSso = (mode: string): Stream.Stream<SettingsPageMessage> => {
     ? Stream.tick("2 seconds")
     : mode === "unreachable"
     ? Stream.tick("30 seconds")
+    : mode === "signed_in"
+    ? Stream.tick("5 minutes")
     : Stream.make(undefined)
   return ticks.pipe(
     Stream.mapEffect(() => check),
@@ -353,6 +362,9 @@ const failureText = (cause: Cause.Cause<ApiError>, fallback: string): string => 
   return e instanceof ApiError ? e.message : fallback
 }
 
+// No inference profile chosen yet: empty, or the placeholder older versions wrote.
+const chatModelUnset = (m: string) => m.trim() === "" || m.trim().endsWith("/REPLACE_ME")
+
 const settingsOf = (r: AsyncResult.AsyncResult<Settings, ApiError>): Settings | null =>
   AsyncResult.isSuccess(r) ? r.value : null
 
@@ -387,6 +399,9 @@ const SettingsPageModel = Schema.Struct({
   ssoError: Schema.NullOr(Schema.String),
   restarting: Schema.Boolean,
   restartError: Schema.NullOr(Schema.String),
+  // Restart was asked for with unsaved changes: the page asks what to do with them.
+  confirmRestart: Schema.Boolean,
+  restartAfterSave: Schema.Boolean,
   confirm: Schema.String,
   note: Schema.NullOr(Schema.String),
   error: Schema.NullOr(Schema.String)
@@ -397,6 +412,8 @@ const empty = Redacted.make("")
 export const SettingsPage = Html.component({
   name: "SettingsPage",
   model: SettingsPageModel,
+  // `active`: Settings is the page shown (it stays mounted, hidden, while another page is).
+  props: Schema.Struct({ active: Schema.Boolean }),
   message: SettingsPageMessage,
   events: SettingsPageEvents,
   queries: {
@@ -422,6 +439,8 @@ export const SettingsPage = Html.component({
     ssoError: null,
     restarting: false,
     restartError: null,
+    confirmRestart: false,
+    restartAfterSave: false,
     confirm: "",
     note: null,
     error: null
@@ -445,8 +464,12 @@ export const SettingsPage = Html.component({
       const step = $.evolve({ changes: {}, problem: null })
       return s === null ? step : step.emit(SettingsPageEvents.PreviewedAppearance({ ui: s.config.ui }))
     },
-    SucceededSave: ($, saved) => $.evolve({ changes: {}, problem: null, saved }),
-    FailedSave: ($, problem) => $.evolve({ problem }),
+    SucceededSave: ($, saved) =>
+      $.model.restartAfterSave
+        ? $.evolve({ changes: {}, problem: null, saved, restartAfterSave: false, restarting: true, restartError: null })
+          .run(RestartGizmo.make({}))
+        : $.evolve({ changes: {}, problem: null, saved }),
+    FailedSave: ($, problem) => $.evolve({ problem, restartAfterSave: false }),
     UpdatedKey: ($, { value }) => $.evolve({ keyDraft: value, keyNote: null }),
     ClickedSaveKey: ($) =>
       Redacted.value($.model.keyDraft).trim() === ""
@@ -461,7 +484,13 @@ export const SettingsPage = Html.component({
           : `Saved. Gizmo uses ${key.mask}.`
       }),
     FailedSaveKey: ($, { message }) => $.evolve({ keyNote: message }),
-    ClickedTest: ($) => $.evolve({ test: null, testError: null }).run(TestModel.make({})),
+    ClickedTest: ($) => {
+      const s = settingsOf($.queries.settings)
+      // Nothing to call yet: say what's missing without asking the server to try.
+      return s !== null && s.config.llm.provider === "bedrock" && chatModelUnset(s.config.llm.bedrock.chat_model)
+        ? $.evolve({ test: null, testError: "Set an inference profile first." })
+        : $.evolve({ test: null, testError: null }).run(TestModel.make({}))
+    },
     SucceededTest: ($, { result }) => $.evolve({ test: result }),
     FailedTest: ($, { reason }) => $.evolve({ testError: reason }),
     ClickedSignIn: ($) => {
@@ -492,8 +521,21 @@ export const SettingsPage = Html.component({
       }),
     PickedRole: ($, { role }) =>
       $.evolve({ changes: { ...$.model.changes, "llm.bedrock.sso_role_name": role }, saved: null }),
-    ClickedRestart: ($) => $.evolve({ restarting: true, restartError: null }).run(RestartGizmo.make({})),
-    FailedRestart: ($, { reason }) => $.evolve({ restarting: false, restartError: reason === "" ? null : reason }),
+    ClickedRestart: ($) =>
+      Object.keys($.model.changes).length > 0
+        ? $.evolve({ confirmRestart: true })
+        : $.evolve({ restarting: true, restartError: null }).run(RestartGizmo.make({})),
+    ClickedSaveAndRestart: ($) => {
+      const patch = patchOf($.model.changes)
+      if ("field" in patch) return $.evolve({ problem: patch, confirmRestart: false })
+      return $.evolve({ confirmRestart: false, restartAfterSave: true, problem: null, saved: null })
+        .run(SaveSettings.make({ config: patch.config }))
+    },
+    ClickedRestartWithoutSaving: ($) =>
+      $.evolve({ confirmRestart: false, restarting: true, restartError: null }).run(RestartGizmo.make({})),
+    ClickedCancelRestart: ($) => $.evolve({ confirmRestart: false }),
+    SucceededRestart: ($) => $.model,
+    FailedRestart: ($, { reason }) => $.evolve({ restarting: false, restartError: reason }),
     ClickedAutostart: ($, { on }) =>
       $.evolve({ note: null, error: null }).run(ChangeInstall.make({ op: on ? "autostart-on" : "autostart-off", confirm: "" })),
     ClickedOpenLogs: ($) => $.evolve({ note: null, error: null }).run(ChangeInstall.make({ op: "open-logs", confirm: "" })),
@@ -505,11 +547,12 @@ export const SettingsPage = Html.component({
     SucceededChange: ($, { note }) => $.evolve({ note, error: null, confirm: "" }),
     FailedChange: ($, { reason }) => $.evolve({ error: reason })
   },
-  subscriptions: ({ model, queries }) => {
+  subscriptions: ({ model, props, queries }) => {
     const s = settingsOf(queries.settings)
     const provider = s === null ? null : shown(model.changes["llm.provider"] ?? s.config.llm.provider)
-    const mode = model.sso?.state === "pending" || model.sso?.state === "unreachable" ? model.sso.state : "once"
-    return [provider === "bedrock" && Subscription.make("sso", mode, pollSso)]
+    const state = model.sso?.state
+    const mode = state === "pending" || state === "unreachable" || state === "signed_in" ? state : "once"
+    return [props.active && provider === "bedrock" && Subscription.make("sso", mode, pollSso)]
   },
   view: (h, model) => {
     const s = settingsOf(h.queries.settings)
@@ -539,35 +582,53 @@ export const SettingsPage = Html.component({
     const id = (path: string) => `set-${path.replace(/\./g, "-")}`
 
     // The control's id, validity and lock, which every field control carries.
-    const controlAttrs = (path: string) => ({
-      id: id(path),
-      "aria-invalid": problemFor(path) !== null ? ("true" as const) : ("false" as const)
-    })
-    const Field = (path: string, label: string, control: View.Content<SettingsPageMessage>, hint?: string) => {
+    // The control's id, validity and lock note, hint and error, which screen readers read with it.
+    const controlAttrs = (path: string, hint?: string) => {
+      const problem = problemFor(path) !== null
+      const described = [
+        locked(path) && `${id(path)}-lock`,
+        hint !== undefined && `${id(path)}-hint`,
+        problem && `${id(path)}-error`
+      ].filter((x): x is string => typeof x === "string")
+      return {
+        id: id(path),
+        "aria-invalid": problem ? ("true" as const) : ("false" as const),
+        ...(described.length > 0 ? { "aria-describedby": described.join(" ") } : {})
+      }
+    }
+    const Notes = (path: string, hint?: string) => {
       const problem = problemFor(path)
-      return h.div.key(path).class("field", problem !== null && "invalid").children(
+      return [
+        locked(path) && h.p.key("lock").attr("id", `${id(path)}-lock`).class("hint small muted").children("Set by your administrator"),
+        hint !== undefined && h.p.key("hint").attr("id", `${id(path)}-hint`).class("hint small muted").children(hint),
+        problem !== null &&
+          h.p.key("error").attrs({ id: `${id(path)}-error`, role: "alert" }).class("field-error small").children(problem)
+      ]
+    }
+    const Field = (path: string, label: string, control: View.Content<SettingsPageMessage>, hint?: string) =>
+      h.div.key(path).class("field", problemFor(path) !== null && "invalid").children(
         h.label.attr("for", id(path)).children(label),
         control,
-        locked(path) && h.p.class("hint small muted").children("Set by your administrator"),
-        hint !== undefined && h.p.class("hint small muted").children(hint),
-        problem !== null && h.p.class("field-error small").attr("role", "alert").children(problem)
+        Notes(path, hint)
       )
-    }
     // Locked fields show what Gizmo actually does; the rest show the draft.
     // Retention can be lowered under a policy cap, so it isn't locked; the saved value shows
     // capped, as Gizmo applies it, until the user changes it.
+    // The inference profile placeholder older versions wrote shows as an empty field.
     const textOf = (path: string) =>
-      shown(
-        locked(path) || (path === "capture.retention_days" && !(path in model.changes) && s.locked.includes(path))
-          ? at(s.effective, path)
-          : value(path)
-      )
+      path === "llm.bedrock.chat_model" && !(path in model.changes) && chatModelUnset(s.config.llm.bedrock.chat_model)
+        ? ""
+        : shown(
+          locked(path) || (path === "capture.retention_days" && !(path in model.changes) && s.locked.includes(path))
+            ? at(s.effective, path)
+            : value(path)
+        )
     const Text = (path: string, label: string, hint?: string, placeholder = "") =>
       Field(
         path,
         label,
         h.input
-          .attrs({ type: "text", placeholder, spellcheck: "false", autocomplete: "off", ...controlAttrs(path) })
+          .attrs({ type: "text", placeholder, spellcheck: "false", autocomplete: "off", ...controlAttrs(path, hint) })
           .disabled(locked(path))
           .value(textOf(path))
           .on("input", ({ value }) => M.ChangedField({ path, value })),
@@ -578,40 +639,37 @@ export const SettingsPage = Html.component({
         path,
         label,
         h.input
-          .attrs({ type: "number", min: "0", ...(max === undefined ? {} : { max: String(max) }), inputmode: "numeric", ...controlAttrs(path) })
+          .attrs({ type: "number", min: "0", ...(max === undefined ? {} : { max: String(max) }), inputmode: "numeric", ...controlAttrs(path, hint) })
           .disabled(locked(path))
           .class("num")
           .value(textOf(path))
           .on("input", ({ value }) => M.ChangedField({ path, value })),
         hint
       )
-    const List = (path: string, label: string, hint?: string) =>
+    const List = (path: string, label: string, hint = "One per line.") =>
       Field(
         path,
         label,
         h.textarea
-          .attrs({ rows: "3", spellcheck: "false", ...controlAttrs(path) })
+          .attrs({ rows: "3", spellcheck: "false", ...controlAttrs(path, hint) })
           .disabled(locked(path))
           .class("list-input")
           .value(textOf(path))
           .on("input", ({ value }) => M.ChangedField({ path, value })),
-        hint ?? "One per line."
+        hint
       )
     const Check = (path: string, label: string, hint?: string) => {
-      const problem = problemFor(path)
       const on = Boolean(locked(path) ? at(s.effective, path) : value(path))
       return h.div.key(path).class("field check-field").children(
         h.label.class("check").children(
           h.input
-            .attrs({ type: "checkbox", id: id(path) })
+            .attrs({ type: "checkbox", ...controlAttrs(path, hint) })
             .checked(on)
             .disabled(locked(path))
             .on("change", ({ checked }) => M.ChangedField({ path, value: checked })),
           label
         ),
-        locked(path) && h.p.class("hint small muted").children("Set by your administrator"),
-        hint !== undefined && h.p.class("hint small muted").children(hint),
-        problem !== null && h.p.class("field-error small").attr("role", "alert").children(problem)
+        Notes(path, hint)
       )
     }
     const Choose = (path: string, label: string, options: ReadonlyArray<readonly [string, string]>) => {
@@ -757,6 +815,7 @@ export const SettingsPage = Html.component({
               .attrs({
                 type: "password",
                 id: "set-key",
+                "aria-describedby": "set-key-hint",
                 autocomplete: "off",
                 spellcheck: "false",
                 placeholder: key.set ? key.mask : "sk-ant-…"
@@ -772,7 +831,7 @@ export const SettingsPage = Html.component({
                 .class("btn")
                 .children("Remove")
           ),
-          h.p.class("hint small muted").children(
+          h.p.attr("id", "set-key-hint").class("hint small muted").children(
             key.set
               ? `Using ${key.mask} from ${SOURCE_LABEL[key.source] ?? key.source}.`
               : "No key yet. It's kept in Windows Credential Manager, never in config.toml."
@@ -782,7 +841,14 @@ export const SettingsPage = Html.component({
       ),
       provider === "bedrock" && h.div.key("bedrock").class("provider").children(
         Text("llm.bedrock.region", "Bedrock region", undefined, "us-east-1"),
-        Text("llm.bedrock.chat_model", "Inference profile ARN", "An application inference profile ARN, or a model ID."),
+        Text(
+          "llm.bedrock.chat_model",
+          "Inference profile ARN",
+          textOf("llm.bedrock.chat_model") === "" && !("llm.bedrock.chat_model" in model.changes)
+            ? "Not set yet. An application inference profile ARN, or a model ID."
+            : "An application inference profile ARN, or a model ID.",
+          "Your application inference profile ARN"
+        ),
         Text("llm.bedrock.embed_model", "Embeddings profile", "Optional. Used for embeddings, like Titan Text Embeddings V2."),
         startUrl.trim() === "" &&
           Text("llm.bedrock.aws_profile", "AWS profile", "Optional. A profile from your .aws folder; empty uses the default chain."),
@@ -797,10 +863,11 @@ export const SettingsPage = Html.component({
         Text("llm.embedded.tokenizer_path", "tokenizer.json")
       ),
       h.div.class("toolbar test-row").children(
-        Button(h, { onPress: M.ClickedTest(), props: { disabled: h.isRunning(TestModel) } })
+        Button(h, { onPress: M.ClickedTest(), props: { disabled: h.isRunning(TestModel) || llmChanged } })
           .class("btn")
+          .attr("aria-describedby", llmChanged ? "test-hint" : undefined)
           .children(h.isRunning(TestModel) ? "Testing…" : "Test connection"),
-        llmChanged && h.span.class("small muted").children("Tests the saved model. Save first to test your changes.")
+        llmChanged && h.span.attr("id", "test-hint").class("small muted").children("Save to test these changes.")
       ),
       model.test !== null && h.p.class("small test-result").attr("role", "status").children(
         model.test.ok
@@ -868,7 +935,7 @@ export const SettingsPage = Html.component({
           .class("range")
           .value(String(scale))
           .on("input", ({ value }) => M.ChangedField({ path: "ui.text_scale", value })),
-        problemFor("ui.text_scale") !== null && h.p.class("field-error small").children(model.problem?.message ?? "")
+        problemFor("ui.text_scale") !== null && h.p.class("field-error small").attr("role", "alert").children(model.problem?.message ?? "")
       ),
       Choose("ui.reduce_motion", "Reduce motion", [["system", "Follow Windows"], ["on", "On"], ["off", "Off"]]),
       Check("ui.high_contrast", "Stronger contrast"),
@@ -893,16 +960,16 @@ export const SettingsPage = Html.component({
           )
         }),
         h.p.class("hint small muted").children("Settings and Help are always shown. Alt and a number still opens a hidden page."),
-        problemFor("ui.hidden_tabs") !== null && h.p.class("field-error small").children(model.problem?.message ?? "")
+        problemFor("ui.hidden_tabs") !== null && h.p.class("field-error small").attr("role", "alert").children(model.problem?.message ?? "")
       ),
       h.p.class("small muted").children("Changes show at once; Save keeps them.")
     )
 
     // ---- This install, Delete my data
     const armed = model.confirm.trim().toLowerCase() === "delete"
-    const InstallSection = h.section.key("install").class("block settings-block").children(
+    const InstallSection = h.section.key("install").class("block settings-block").attr("aria-labelledby", "h-install").children(
       h.div.class("block-head").children(
-        h.h2("This install"),
+        h.h2.attr("id", "h-install").children("This install"),
         about !== null &&
           h.span.class("mono muted").children(
             `Gizmo ${about.info.version}${about.info.commit ? ` · ${about.info.commit}` : ""}${about.info.demo ? " · demo" : ""}`
@@ -930,8 +997,8 @@ export const SettingsPage = Html.component({
       ),
       Num("port", "Port for this window", "Applies after restart. Gizmo only listens on this computer.")
     )
-    const DeleteSection = h.section.key("delete").class("block settings-block").children(
-      h.div.class("block-head").children(h.h2("Delete my data")),
+    const DeleteSection = h.section.key("delete").class("block settings-block").attr("aria-labelledby", "h-delete").children(
+      h.div.class("block-head").children(h.h2.attr("id", "h-delete").children("Delete my data")),
       h.p.class("small muted").children(
         "Deletes every capture, the graph, threads and agent logs from this computer. It can't be undone. Your settings, hooks and code index stay. Handovers already pushed to a repo stay in that repo."
       ),
@@ -971,10 +1038,23 @@ export const SettingsPage = Html.component({
         )
       ),
       restartNeeded && h.aside.class("restart-bar").attr("role", "status").children(
-        h.span.children("Some saved changes apply after Gizmo restarts."),
-        Button(h, { onPress: M.ClickedRestart(), props: { disabled: model.restarting } })
-          .class("btn primary")
-          .children(model.restarting ? "Restarting…" : "Restart Gizmo"),
+        model.confirmRestart
+          ? [
+            h.span.key("ask").children("You have unsaved changes."),
+            Button(h, { onPress: M.ClickedSaveAndRestart(), props: { disabled: saving } })
+              .key("save")
+              .class("btn primary")
+              .children("Save and restart"),
+            Button(h, { onPress: M.ClickedRestartWithoutSaving() }).key("discard").class("btn").children("Restart without saving"),
+            h.button.key("cancel").class("link").attr("type", "button").on("click", M.ClickedCancelRestart()).children("Cancel")
+          ]
+          : [
+            h.span.key("say").children("Some saved changes apply after Gizmo restarts."),
+            Button(h, { onPress: M.ClickedRestart(), props: { disabled: model.restarting || saving } })
+              .key("restart")
+              .class("btn primary")
+              .children(model.restarting ? "Restarting…" : "Restart Gizmo")
+          ],
         model.restartError !== null && h.span.class("small").children(model.restartError)
       ),
       sections,

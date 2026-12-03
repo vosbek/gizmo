@@ -37,6 +37,9 @@ pub struct Bedrock {
 impl Bedrock {
     pub async fn new(cfg: &LlmConfig) -> Result<Self> {
         let b = &cfg.bedrock;
+        if b.chat_model_unset() {
+            anyhow::bail!(crate::config::NO_INFERENCE_PROFILE);
+        }
         let mut loader =
             aws_config::defaults(BehaviorVersion::latest()).region(Region::new(b.region.clone()));
         #[cfg(test)]

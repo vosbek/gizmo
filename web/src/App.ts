@@ -163,7 +163,11 @@ export const App = Html.component({
     const hidden = ui?.hidden_tabs ?? []
     // The current page stays in the rail even when hidden, so the selection has somewhere to be.
     const shownTabs = TABS.filter((t) => ALWAYS_SHOWN.includes(t.value) || !hidden.includes(t.value) || t.value === model.tab)
-    const visible = new Set<string>(shownTabs.map((t) => t.value))
+    // A hidden page leaves only the rail: its tab isn't drawn (Tabs needs every tab it's given drawn,
+    // and a panel only for a tab it has), but its page stays alive in h.keepAlive with its state,
+    // and Alt+number shows it again in the same instance.
+    const inRail = new Set<string>(shownTabs.map((t) => t.value))
+    const inTabs = (value: string) => inRail.has(value)
     const showNotice = AsyncResult.isSuccess(about) && !about.value.notice_ack && !about.value.info.demo && !model.noticeClosed
     return h.div
       .class(
@@ -212,7 +216,7 @@ export const App = Html.component({
       ),
       Tabs(h, {
         key: "nav",
-        props: { value: model.tab, tabs: shownTabs.map((t) => ({ value: t.value })), orientation: "vertical" },
+        props: { value: model.tab, tabs: shownTabs.map((t) => (t.value === "settings" ? { value: t.value, keepMounted: true } : { value: t.value })), orientation: "vertical" },
         onEmit: { Selected: ({ value }) => AppMessage.SelectedTab({ value }) },
         view: (tabs) =>
           tabs.root(h.div.class("body")).children(
@@ -249,7 +253,7 @@ export const App = Html.component({
                   h.button.class("link").attr("type", "button").on("click", AppMessage.ClickedHelp()).children("Read more")
                 )
               ),
-              visible.has("today") && tabs.panel({ element: h.div, value: "today" })?.children(
+              inTabs("today") && tabs.panel({ element: h.div, value: "today" })?.children(
                 h.keepAlive((s) =>
                   TodayPage(s, {
                     key: "today",
@@ -260,7 +264,7 @@ export const App = Html.component({
                   })
                 )
               ),
-              visible.has("threads") && tabs.panel({ element: h.div, value: "threads" })?.children(
+              inTabs("threads") && tabs.panel({ element: h.div, value: "threads" })?.children(
                 h.keepAlive((s) =>
                   ThreadsPage(s, {
                     key: "threads",
@@ -271,13 +275,13 @@ export const App = Html.component({
                   })
                 )
               ),
-              visible.has("work") && tabs.panel({ element: h.div, value: "work" })?.children(
+              inTabs("work") && tabs.panel({ element: h.div, value: "work" })?.children(
                 h.keepAlive(
                   ({ key, model }) => key === `work-${model.work.n}`,
                   (s) => WorkbenchPage(s, { key: `work-${model.work.n}`, props: { initialText: model.work.text } })
                 )
               ),
-              visible.has("ask") && tabs.panel({ element: h.div, value: "ask" })?.children(
+              inTabs("ask") && tabs.panel({ element: h.div, value: "ask" })?.children(
                 h.keepAlive(
                   ({ key, model }) => key === `ask-${model.ask.n}`,
                   (s) =>
@@ -288,10 +292,10 @@ export const App = Html.component({
                     })
                 )
               ),
-              visible.has("context") && tabs.panel({ element: h.div, value: "context" })?.children(
+              inTabs("context") && tabs.panel({ element: h.div, value: "context" })?.children(
                 h.keepAlive((s) => ContextPage(s, { key: "context" }))
               ),
-              visible.has("graph") && tabs.panel({ element: h.div, value: "graph" })?.children(
+              inTabs("graph") && tabs.panel({ element: h.div, value: "graph" })?.children(
                 h.keepAlive(
                   ({ key, model }) => key === `graph-${model.graph.n}`,
                   (s) =>
@@ -305,20 +309,23 @@ export const App = Html.component({
                     })
                 )
               ),
-              visible.has("help") && tabs.panel({ element: h.div, value: "help" })?.children(
+              inTabs("help") && tabs.panel({ element: h.div, value: "help" })?.children(
                 h.keepAlive((s) =>
                   HelpPage(s, { key: "help", onEmit: { RequestedSettings: () => AppMessage.RequestedSettingsPage() } })
                 )
               ),
-              visible.has("settings") && tabs.panel({ element: h.div, value: "settings" })?.children(
+              // Settings' panel is kept mounted (hidden) while another page is shown, so the page
+              // gets a fresh `active` and stops checking the AWS sign-in.
+              tabs.panel({ element: h.div, value: "settings" })?.children(
                 h.keepAlive((s) =>
                   SettingsPage(s, {
                     key: "settings",
+                    props: { active: model.tab === "settings" },
                     onEmit: { PreviewedAppearance: ({ ui }) => AppMessage.PreviewedAppearanceSettings({ ui }) }
                   })
                 )
               ),
-              visible.has("search") && tabs.panel({ element: h.div, value: "search" })?.children(
+              inTabs("search") && tabs.panel({ element: h.div, value: "search" })?.children(
                 h.keepAlive(
                   ({ key, model }) => key === `search-${model.search.n}`,
                   (s) =>
