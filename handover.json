@@ -1,0 +1,24 @@
+{
+  "v": 1,
+  "repo": "gizmo",
+  "branch": "docs-why",
+  "author": "Matt",
+  "updated": 1796324554863,
+  "thread": "CLM-482",
+  "workstream": "",
+  "prompts": [
+    {
+      "ts": 1796324554863,
+      "by": "Claude Code",
+      "text": "also0 last thing we need a place in settings or somewhere that shows our current llm cost for total, today, week, 30 days etc"
+    }
+  ],
+  "edits": [],
+  "commits": [
+    {
+      "ts": 1796324543722,
+      "by": "Matt",
+      "text": "vosbek/gizmo: Docs: why links in the internals doc and Help"
+    }
+  ]
+}
