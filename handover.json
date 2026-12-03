@@ -1,0 +1,18 @@
+{
+  "v": 1,
+  "repo": "gizmo",
+  "branch": "docs-data-mcp",
+  "author": "Matt",
+  "updated": 1796311349009,
+  "thread": "gizmo · docs-data-mcp",
+  "workstream": "",
+  "prompts": [],
+  "edits": [],
+  "commits": [
+    {
+      "ts": 1796311349009,
+      "by": "Matt",
+      "text": "vosbek/gizmo: Scrub context packs before they leave; answer data, MCP and internals questions"
+    }
+  ]
+}
