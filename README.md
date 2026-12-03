@@ -75,12 +75,12 @@ Coding agents share one pattern: they run a hook command at session start, on ea
 after each edit, and they can call MCP tools. Gizmo plugs into exactly those points, with one hook
 handler and one MCP server, so no agent is preferred.
 
-| Agent | Context on each prompt | Edits measured | MCP tools |
+| Agent | Context on each prompt (hooks) | Edits measured | MCP tools (optional) |
 |---|---|---|---|
-| **Claude Code** | yes | yes | yes |
-| **GitHub Copilot** (VS Code agent mode, Copilot CLI) | yes | yes | yes |
-| **Codex CLI** | yes | yes | yes |
-| Any other agent with hooks or MCP | yes, with [`gizmo agent-hook`](docs/guide.md#hooks-install-and-remove) | yes | yes |
+| **Claude Code** | yes, after `gizmo hook install` | yes | one command, [below](#do-i-need-to-set-up-mcp) |
+| **GitHub Copilot** (VS Code agent mode, Copilot CLI) | yes, after `gizmo hook install` | yes | one config entry, [below](#do-i-need-to-set-up-mcp) |
+| **Codex CLI** | yes, after `gizmo hook install` | yes | set up by `gizmo hook install` |
+| Any other agent with hooks or MCP | yes, with [`gizmo agent-hook`](docs/guide.md#hooks-install-and-remove) | yes | `gizmo mcp` |
 
 Install the hooks for yourself (every repo) or for one repo, and remove them the same way:
 
@@ -137,8 +137,8 @@ On the **Context** page, click **Install hooks everywhere**, or:
 .\gizmo.exe hook install all      # agents for you, plus commit hooks in every repo Gizmo knows
 ```
 
-Then use Claude Code, Copilot or Codex as usual. To add Gizmo's MCP tools to Claude Code:
-`claude mcp add gizmo -- "%LOCALAPPDATA%\Programs\Gizmo\gizmo.exe" mcp`.
+That's all your agent needs: use Claude Code, Copilot or Codex as usual and each prompt carries
+its context pack. MCP tools are optional; see [Do I need to set up MCP?](#do-i-need-to-set-up-mcp).
 
 ### 5. Connect a model (optional)
 
@@ -149,6 +149,83 @@ Amazon Bedrock. Capture, the timeline, graph, search and agent context all work 
 **Upgrade:** quit from the tray, replace `gizmo.exe`, start it again. Your data and settings stay.
 **Uninstall:** `gizmo hook remove all`, turn off *Start at sign-in* in Settings (and *Delete my
 data* if you want), quit, delete the exe.
+
+## Questions people ask
+
+### What about sensitive data?
+
+Gizmo is built for a work machine, so the defaults are conservative.
+
+**What it never captures:** keystrokes, screenshots (on-screen text is read on-device and the
+image is discarded), password managers, credential prompts, the lock screen, private browser
+windows, and clipboard copies an app marks private. Add your own apps and window titles to the
+exclusion list in Settings.
+
+**What it does with what it keeps:** everything is redacted before it's stored: API keys, GitHub
+and Slack tokens, AWS keys, JWTs, `password=` and `token=` pairs, card and social security numbers,
+plus any patterns you or your admin add (policy or claim numbers, say). It lives in one SQLite file
+in your user profile. Retention defaults to 90 days, and **Delete my data** in Settings removes
+everything at once.
+
+**What leaves your machine, and only these:**
+
+| What | Where it goes | When |
+|---|---|---|
+| A context pack: code from the repo, plus matching notes, clips, commits and earlier prompts, redacted again on the way out | Your coding agent, and so its model provider (Anthropic, GitHub, OpenAI), as part of the prompt you're sending anyway | Each prompt, once hooks are installed |
+| What a Workbench, Ask or Brief me action needs | The model you set up: the Claude API, Amazon Bedrock in your own AWS account, or a local model | Only when you click |
+| A branch's thread handover: agent prompts, files edited, commits | Your repo's own git remote | When you push, if team sharing is on |
+
+Window titles, on-screen text and browsing never go into a pack or a handover. There is no
+telemetry and no Gizmo service. The local API answers only on `127.0.0.1` and refuses requests
+from web pages. Admins can turn off on-screen text and team sharing, and cap retention, with a
+[policy file](docs/guide.md#privacy-and-governance) that users can't override.
+
+### Do I need to set up MCP?
+
+No. The main feature, context on every prompt, comes through **hooks**, not MCP: once
+`gizmo hook install agents` has run, your agent gets the pack automatically, with nothing to
+enable inside the agent.
+
+MCP is an optional extra. It lets the agent *ask* Gizmo things mid-task: search your history, see
+what a ticket is related to, or log a decision (`gizmo_context`, `gizmo_search`, `gizmo_related`,
+`gizmo_recent_context`, `gizmo_save_note`). Codex gets it from `gizmo hook install`; the others
+take one step:
+
+| Agent | Turn on Gizmo's MCP tools |
+|---|---|
+| Claude Code | `claude mcp add --scope user gizmo -- "%LOCALAPPDATA%\Programs\Gizmo\gizmo.exe" mcp` |
+| Copilot in VS Code | Add to `.vscode/mcp.json` (one repo) or your user MCP settings: `{"servers": {"gizmo": {"type": "stdio", "command": "C:\\path\\to\\gizmo.exe", "args": ["mcp"]}}}` |
+| Copilot CLI | `/mcp add`, command `gizmo.exe`, argument `mcp` |
+| Codex CLI | nothing to do: `gizmo hook install` adds it to `~/.codex/config.toml` |
+
+### Does it slow my agent down, or break it if Gizmo isn't running?
+
+No. A hook gives up after 10 seconds and prints nothing if Gizmo isn't running, so the agent
+carries on exactly as it would without Gizmo. Building a pack takes milliseconds; it's a local
+SQLite query, not a model call.
+
+### How does it work under the covers?
+
+- **Capture.** Every 1.5 seconds the background process reads the window in front, the clipboard
+  and the idle timer. When a window takes focus it can read the text in it with Windows' built-in
+  OCR, in a separate short-lived process. Each capture is redacted, then run through a
+  deterministic extractor (no model) that pulls out tickets, repos, files, errors, people,
+  meetings and documents.
+- **Store.** One SQLite file: captures, the entities found in them, threads, commits, agent
+  sessions and full-text search. Relations such as *discussed in* or *touches* are queries over those
+  facts, each returning the capture that proves it, rather than stored edges.
+- **Code index.** Repos you work in are found automatically and parsed with tree-sitter (Java, C#,
+  TypeScript, JavaScript, Python, Go, Rust) into classes, methods and call sites, with git history
+  mined for files that change together. Code isn't copied into the database; it's read from disk
+  when a pack needs it.
+- **Ranking.** For a prompt, candidates score on what the prompt names, stack traces in your recent
+  history, matching notes and commits, what you've had open lately, git co-change and calls. The
+  pack fills a token budget (1,800 by default) and says why each item is there.
+- **Delivery.** The agent's hook runs `gizmo agent-hook`, which asks the background process for a
+  pack over `127.0.0.1` and prints it in the shape that agent reads. After an edit, the hook
+  records whether the edited file was in the pack.
+
+The diagrams below show the same thing; [How Gizmo works](docs/how-it-works.md) has the detail.
 
 ## How it works
 

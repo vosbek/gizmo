@@ -311,7 +311,14 @@ async fn context(State(s): State<AppState>, Json(r): Json<ContextReq>) -> ApiRes
     .await
     .map_err(|e| err(e.into()))?
     .map_err(err)?;
-    Ok(Json(json!(pack)))
+    Ok(Json(json!(scrub(&s, pack))))
+}
+
+/// Code in a pack is read from disk when the pack is built, after redaction ran on everything
+/// stored. Scrub the pack's text too, so a key hard-coded in a source file never reaches an agent.
+fn scrub(s: &AppState, mut pack: crate::code::pack::Pack) -> crate::code::pack::Pack {
+    pack.markdown = s.assistant.redactor.apply(&pack.markdown);
+    pack
 }
 
 fn register_and_kick(s: &AppState, cwd: &str) {
@@ -411,6 +418,7 @@ async fn agent_event(
     .await
     .map_err(|e| err(e.into()))?
     .map_err(err)?;
+    let pack = scrub(&s, pack);
     let team = team.await.unwrap_or_default();
     let context = match (pack.items.is_empty(), team.is_empty()) {
         (true, _) => team,
@@ -1277,6 +1285,70 @@ mod tests {
             &with(Some("null")),
             7878
         ));
+    }
+
+    #[tokio::test]
+    async fn packs_never_carry_a_secret_from_source() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("svc");
+        let src = root.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        // Built at runtime so no scanner mistakes the test for a leaked key.
+        let key = ["sk-ant-api03-", "AbCdEf0123456789_AbCdEf0123456789-xyz"].concat();
+        std::fs::write(
+            src.join("Billing.java"),
+            format!(
+                "class Billing {{
+  void charge() {{
+    String k = \"{key}\";
+  }}
+}}
+"
+            ),
+        )
+        .unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["add", "-A"],
+            &["commit", "-qm", "init"],
+        ] {
+            crate::team::git_in(
+                &root,
+                &[&["-c", "user.name=t", "-c", "user.email=t@t"][..], args].concat(),
+                None,
+            )
+            .unwrap();
+        }
+        let c = Config::default();
+        let s = state_in(tmp.path(), Policy::default(), c.clone(), c);
+        crate::code::index::register(&s.store, &src)
+            .unwrap()
+            .unwrap();
+        let repo = crate::code::index::repos(&s.store).unwrap().remove(0);
+        crate::code::index::index_repo(&s.store, &repo).unwrap();
+
+        let Json(v) = context(
+            State(s),
+            Json(ContextReq {
+                task: "Billing.charge is broken".into(),
+                cwd: Some(root.to_string_lossy().to_string()),
+                budget_tokens: Some(2000),
+            }),
+        )
+        .await
+        .unwrap();
+        let md = v["markdown"].as_str().unwrap();
+        assert!(
+            md.contains("Billing"),
+            "the method is in the pack:
+{md}"
+        );
+        assert!(
+            !md.contains(&key),
+            "the key is not:
+{md}"
+        );
+        assert!(md.contains("[REDACTED]"));
     }
 
     /// The guard as the router runs it, over a real socket.
