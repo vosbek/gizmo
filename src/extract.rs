@@ -774,13 +774,15 @@ mod tests {
         // Configs written before these patterns existed keep their old redact_patterns list,
         // so API keys and tokens must be caught by built-in patterns, not config defaults.
         let r = Redactor::new(&[]);
+        // Fake keys, split where a secret scanner would otherwise mistake them for real ones.
+        let slack = ["xo", "xb-1234567890-AbCdEf0123456789"].concat();
         for key in [
             "sk-ant-api03-AbCdEf0123456789_AbCdEf0123456789-xyz",
             "sk-ant-usr-AbCdEf0123456789_AbCdEf0123456789",
             "sk-proj-AbCdEf0123456789AbCdEf0123456789",
             "ghp_AbCdEf0123456789AbCdEf0123456789AbCd",
             "github_pat_11AbCdEf0123456789_AbCdEf0123456789",
-            "xoxb-1234567890-AbCdEf0123456789",
+            slack.as_str(),
         ] {
             let s = r.apply(&format!("copied {key} here"));
             assert_eq!(s, "copied [REDACTED] here", "{key}");
