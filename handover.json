@@ -1,0 +1,27 @@
+{
+  "v": 1,
+  "repo": "gizmo",
+  "branch": "graph-map",
+  "author": "Matt",
+  "updated": 1796315063862,
+  "thread": "gizmo · graph-map",
+  "workstream": "",
+  "prompts": [],
+  "edits": [
+    {
+      "path": "web/src/graph/Lineage.ts",
+      "count": 1
+    },
+    {
+      "path": "web/src/graph/lineage.css",
+      "count": 1
+    }
+  ],
+  "commits": [
+    {
+      "ts": 1796315063862,
+      "by": "Matt",
+      "text": "vosbek/gizmo: Graph: transit map and lineage views"
+    }
+  ]
+}
