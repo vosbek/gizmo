@@ -1,5 +1,5 @@
 // Art for the UI, two ways:
-//   1. Images generated with Codex CLI ($imagegen) into src/art/generated/<slot>.png
+//   1. Images generated with Codex CLI ($imagegen) into src/art/generated/<slot>.webp (900px; full-size PNG if Pillow is missing)
 //      (see prompts.json and `pnpm art`). When a slot's image exists, it's used.
 //   2. Until then, every slot draws generative art with Effect UI's Canvas: a drafted
 //      mechanism built from your actual work. One gear per thread, sized by attention,

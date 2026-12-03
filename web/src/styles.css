@@ -210,7 +210,15 @@ input[type="text"]:focus, input[type="search"]:focus, textarea:focus { outline: 
 .art { display: block; max-width: 100%; height: auto; border-radius: var(--r); }
 .hero-art { width: min(460px, 38vw); }
 .empty-art { margin: 18px 0 4px; width: min(360px, 80vw); }
-img.art { object-fit: cover; }
+.settings-art { width: min(300px, 30vw); }
+.empty .empty-art { width: min(260px, 60vw); }
+img.art {
+  object-fit: cover;
+  /* Generated drawings sit on a drafting grid: fade its edges into the page instead of a hard box. */
+  mask-image: linear-gradient(to right, transparent 0, #000 9%, #000 91%, transparent 100%),
+    linear-gradient(to bottom, transparent 0, #000 9%, #000 91%, transparent 100%);
+  mask-composite: intersect;
+}
 .evidence { font: 400 calc(16px * var(--text-scale))/1.55 var(--display); max-width: 70ch; margin: 4px 0 12px; }
 .events.compact td { padding: 6px 8px; }
 .pack-summary { display: flex; gap: 14px; align-items: center; margin-bottom: 10px; font-size: calc(12.5px * var(--text-scale)); }

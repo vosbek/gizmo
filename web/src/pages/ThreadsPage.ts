@@ -4,6 +4,7 @@ import { ApiError, EventsTag, GizmoEvent, Handover, ThreadSummary, postJson } fr
 import { clip, clock, minutes } from "#domain/format"
 import { GetThreadEvents, GetThreads, GetThreadTeam } from "#queries/Gizmo"
 import { ErrorNote, EventTable } from "#components/Views"
+import { ArtSlot } from "../art/Art.ts"
 import { ChangeEvent } from "./SearchPage.ts"
 import { Command, Component, UiSchema } from "@effect/ui"
 import { Button } from "@effect/ui-kit"
@@ -365,8 +366,11 @@ export const ThreadsPage = Html.component({
       model.error !== null && ErrorNote(h, model.error),
       AsyncResult.isFailure(threads) && ErrorNote(h, "Can't reach Gizmo. Is gizmo.exe running in the tray?"),
       AsyncResult.isSuccess(threads) && shown.length === 0 &&
-        h.p.class("muted").children(
-          "No threads yet. Gizmo starts one when you or an agent work on a branch or a ticket, or add one by hand."
+        h.div.class("empty").children(
+          ArtSlot(h, "threads-empty", { width: 300, height: 300, className: "empty-art" }),
+          h.p.class("muted").children(
+            "No threads yet. Gizmo starts one when you or an agent work on a branch or a ticket, or add one by hand."
+          )
         ),
       groups.map((g) => {
         const today = g.threads.reduce((n, t) => n + t.minutes, 0)

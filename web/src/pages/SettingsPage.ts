@@ -19,6 +19,7 @@ import {
 } from "#domain/Api"
 import { ALWAYS_SHOWN, TABS } from "#domain/Tabs"
 import { ErrorNote } from "#components/Views"
+import { ArtSlot } from "../art/Art.ts"
 import { GetAbout, GetSettings, GetSsoAccounts, GetStatus } from "#queries/Gizmo"
 import { Command, Component, Subscription, UiSchema, type View } from "@effect/ui"
 import { Button } from "@effect/ui-kit"
@@ -1044,13 +1045,16 @@ export const SettingsPage = Html.component({
     const restartNeeded = s.restart_needed || model.saved?.restart_needed === true
 
     return h.section.class("page settings").children(
-      h.header.class("page-head").children(
-        h.h1("Settings"),
-        h.p.class("lede").children(
-          "What Gizmo captures, the model it asks, and how this window looks. Saved to ",
-          h.span.class("mono").children(about?.info.config_file ?? "config.toml"),
-          "."
-        )
+      h.header.class("page-head hero").children(
+        h.div.class("hero-text").children(
+          h.h1("Settings"),
+          h.p.class("lede").children(
+            "What Gizmo captures, the model it asks, and how this window looks. Saved to ",
+            h.span.class("mono").children(about?.info.config_file ?? "config.toml"),
+            "."
+          )
+        ),
+        ArtSlot(h, "settings", { width: 300, height: 200, className: "hero-art settings-art" })
       ),
       restartNeeded && h.aside.class("restart-bar").attr("role", "status").children(
         model.confirmRestart
