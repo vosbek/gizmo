@@ -59,13 +59,14 @@ const PAGES: ReadonlyArray<readonly [string, string, string]> = [
   ["Workbench", "Alt 3", "Paste something and run an action on it: explain, summarize, draft a reply."],
   ["Ask", "Alt 4", "Questions about what you've done, answered from your captures with sources."],
   ["Context", "Alt 5", "The code index, the hooks, and what your agents received and whether it helped."],
-  ["Graph", "Alt 6", "Tickets, repos, files and people, and how they connect."],
+  ["Graph", "Alt 6", "Pick a thread, ticket, file, document or person and see what it is related to, with the captures that prove it."],
   ["Search", "Alt 7", "Full-text search over everything captured."]
 ]
 
 const FAQ: ReadonlyArray<readonly [string, string]> = [
   ["Does anything leave my machine?", "Captures stay on this computer, in a local database. A model is called only when you click an action in Workbench or Ask, and only with what that action needs. The one thing shared is a branch's thread handover (your agent prompts, files touched, commits), pushed to the repo's own git remote when you push. Window titles, screen text, clipboard and browsing are never shared."],
   ["What does it redact?", "Everything is redacted before it's stored: card numbers, US social security numbers, cloud keys, tokens and password-style key=value pairs, plus any patterns you add under [privacy] redact_patterns in config.toml. Password managers, private browsing windows and windows with 'password' in the title are never captured at all."],
+  ["How does the graph work?", "Gizmo reads window titles, on-screen text, what you copy, your commits and what your agents do, and picks out tickets, files, repos, documents, designs, conversations, meetings and people. It doesn't connect to Teams, Outlook, Figma or Jira; it only sees your screen. The Graph page shows one subject at a time and what it is related to (worked on, discussed in, part of a thread, changed by a commit and so on). Every line lists the captures behind it, and clicking one opens it in Search. Lines marked probable or name-based are inferred."],
   ["How do I stop it capturing for a while?", "Flip the switch at the top right to Paused, or use Pause in the tray menu. Nothing is recorded until you turn it back on."],
   ["How long is my data kept?", "Unpinned captures older than the retention period (90 days unless you or your administrator changed it) are deleted every few hours. Pinned items stay. You can delete everything below."],
   ["How do I turn off screen text (OCR)?", "Set ocr = false under [capture] in config.toml and restart Gizmo. OCR runs on-device with Windows OCR, in a short-lived process, and the screenshot is never stored."],

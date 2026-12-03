@@ -2,7 +2,7 @@
 
 An always-on Rust companion for your Windows workstation. It quietly records what you work on
 (the window in front, what you copy, what you commit, notes you paste in), builds a local
-knowledge graph from it, and gives you one place to pick up where you left off, ask about your
+work graph from it (typed relations, each with the capture that proves it), and gives you one place to pick up where you left off, ask about your
 own history, and run code actions on whatever you paste.
 
 It is also a **personal context engine** for coding agents. Gizmo indexes the repos you work in,
@@ -47,10 +47,10 @@ Both are configurable under `[hotkeys]` and chosen to avoid VS Code, IntelliJ an
 | **Workbench** | Paste anything. Save it as a note, or run Explain / Review / Write tests / Diagnose / Refactor / Summarize / Commit message / Jira story. It recognizes stack traces, diffs and code and suggests the action (`Ctrl+Enter` runs it). Actions get what you had open in the last 30 minutes as context. It offers your latest clipboard capture with one click. Saved notes can be enriched with AI-extracted topics, people, systems and decisions. |
 | **Ask** | Questions over your own history, answered from what was captured, with citations you can open. |
 | **Context** | The context engine: indexed repos, a "Build a pack" box that shows exactly what an agent would receive for a task, recent packs, and **Is it helping?**: packs served, and what share of the files agents edited were in a pack first, per agent. |
-| **Graph** | A live force layout of repos, files, tickets, PRs, errors, Teams/Outlook threads, pages and topics. Size is minutes of attention. Click a node for neighbors and recent mentions, then **Ask Gizmo about this**. Drag to rearrange. |
+| **Graph** | A list inspector. Pick a subject (a thread, ticket, file, document, design, conversation, person, commit) from the find box and read what it is related to, grouped by relation, with counts, dates and the captures that prove each line. Click a row to move to that subject; click `#123` to open the capture. A thread also shows its history as a timeline. Opens on your most recent thread. |
 | **Search** | Full text over every capture, plus matching graph nodes. `#123` opens one capture. |
 
-Everything links: a thread chip on Today opens it in the Graph, a node asks a question,
+Everything links: a chip on Today or Search and **Relations** on a thread open the Graph, a subject asks a question,
 a citation opens the capture, and **Open** on any row drops it into the Workbench.
 Pages keep their state when you switch tabs (`Alt+1`…`Alt+5`).
 
@@ -75,9 +75,43 @@ Every capture runs a cheap, deterministic extractor (no model):
   names, error signatures (`NullPointerException`, `error[E0308]`, `ORA-00942`, HTTP 4xx/5xx).
 - **Commits** (via the hook): repo, branch, files and any ticket keys in branch, subject or body.
 
-Edges are `co_occurs` (seen together), `followed_by` (you moved from A to B), and `mentions` (a clip
-tied to where you copied it). A repo from git (`acme/claims-api`) and from a VS Code title
-(`claims-api`) are the same node.
+A repo from git (`acme/claims-api`) and from a VS Code title (`claims-api`) are the same node.
+
+Gizmo learns only from the screen in front of you, what you copy, notes you stash, and the git and
+agent hooks you install. It doesn't connect to Microsoft 365, Figma, Jira or any other service.
+
+### The work graph
+
+Nothing is stored as an edge. Each relation is a named query over facts Gizmo already holds
+(captures, thread membership, commits, agent edits, the code index), and every result names its
+evidence: capture ids (`#123`), a commit SHA, or the index. The vocabulary is closed and lives in
+`src/graph.rs`.
+
+Subjects from any tool: `thread`, `ticket`, `pr`, `issue`, `conversation` (a Teams chat or channel,
+an email thread), `meeting`, `document` (Word, Excel, PowerPoint, PDF, Confluence, SharePoint,
+Google Docs), `design` (Figma), `page`, `file`, `note`, `person` (from a 1:1 Teams chat or a
+"Meeting with …" title). Code adds `repo`, `branch`, `symbol`, `commit`, `error`.
+
+| Relation | Meaning |
+|---|---|
+| `worked_on` | time in front of a subject, per app |
+| `mentions` | a capture names a subject |
+| `part_of`, `anchors` | a subject belongs to a thread; a ticket or branch anchors one |
+| `discussed_in` | a subject was named in a conversation or meeting |
+| `with` | a person was in a conversation or meeting |
+| `copied_from` | clipboard text taken while a subject was in front |
+| `touches`, `edited`, `given` | files a thread's commits and agents touched; agent edits; what packs gave agents |
+| `modifies` | commits that changed a file |
+| `defines`, `calls`, `cochanges` | from the code index and git history (`calls` is name-based) |
+| `points_at` | an error's stack frames or paths, resolved to indexed code |
+
+Links a model made (Workbench "enrich") show only under Mentions, marked probable, and are never
+used as a relation's endpoint. Agents read the same relations through `gizmo_related`.
+
+Upgrading from an earlier build converts the old graph once, on first start: the co-occurrence
+edges go, `app` and `domain` nodes go, Teams/Outlook `thread` nodes become `conversation`, and
+stored window titles are re-read for meetings, documents, designs and people. Threads and capture
+links are kept.
 
 ### Threads
 
@@ -174,7 +208,7 @@ agent. That's the evidence for whether personal context improves agent work.
 | `gizmo_context` | A ranked context pack for a task, with code and reasons |
 | `gizmo_recent_context` | What the user's been doing for the last N hours: focus stats, most-touched entities, timeline with clips and notes |
 | `gizmo_search` | Full-text search over everything captured |
-| `gizmo_entity` | Everything connected to a repo, file, ticket, error or person |
+| `gizmo_related` | What a subject (ticket, file, thread, document, person, commit, symbol, error) is related to, by named relation, with the captures that prove each line. Optional `relations` narrows it. |
 | `gizmo_save_note` | Log a decision or session summary into the timeline (only when asked) |
 
 So "fix the error I hit in claims-intake-api this morning" works without pasting anything.
@@ -361,7 +395,7 @@ Gizmo runs all day, so the background process does as little as it can:
 ```
 src/
   main.rs      wiring, CLI, autostart          capture.rs   window/clipboard/idle loop
-  store.rs     SQLite schema, graph, FTS       extract.rs   entities, classification, redaction
+  store.rs     SQLite schema, nodes, FTS        extract.rs   entities, classification, redaction
   assist.rs    ask/act/digest/brief/focus      server.rs    API + embedded UI
   mcp.rs       MCP server for Claude Code      gitcap.rs    commit hook
   agent.rs     agent hooks, installers, stats  demo.rs      fictional demo days
@@ -377,8 +411,7 @@ web/src/art/   Codex art prompts, generated images, and the generative Canvas fa
 The UI is an [Effect UI](https://ui.effect.website) app: each page is a component with Schema-typed
 Model and messages, I/O happens in Commands, and reads are cached Queries that refetch when a
 Command invalidates them. Components from `@effect/ui-kit` (Tabs, Switch, Button) are headless; all
-styling is `web/src/styles.css`. The graph is a force layout kept in the component's Model, stepped
-on animation frames and drawn with Effect UI's `Canvas`.
+styling is `web/src/styles.css`. The Graph page is a list inspector over `GET /api/related`.
 
 ```powershell
 cd web
@@ -392,7 +425,7 @@ guide at `web/node_modules/@effect/ui/AGENTS.md` once installed; `CLAUDE.md` poi
 
 ### Tests
 
-`cargo test` covers extraction, redaction, repo merging, the graph store, grounded Q&A with a fake
+`cargo test` covers extraction, redaction, repo merging, window-title parsing, every graph relation and the one-time graph migration, grounded Q&A with a fake
 model, commit capture, resume/focus stats on the demo days, tree-sitter parsing for all seven
 languages, stack-frame and diff-hunk joins, hook payloads from all three agents, hook-config merging,
 and an end-to-end context pack built from a real temporary git repo.
@@ -404,6 +437,8 @@ gizmo                      run (tray + capture + UI)
 gizmo --open               run and open the UI
 gizmo --demo --open        fictional data, separate db, no capture
 gizmo --paths              config and database locations
+                           (GIZMO_HOME=<folder> keeps config.toml and data\ in that folder:
+                            a portable install, or a second copy that leaves your real one alone)
 gizmo --install-autostart  start at login (HKCU Run key, no admin)
 gizmo index [path]         index a repo for context packs
 gizmo hook install-all     every hook for this user: agents, and git hooks in every known repo

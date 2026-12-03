@@ -402,6 +402,7 @@ USAGE
   gizmo --open               run and open the UI
   gizmo --demo --open        try it on two fictional days (separate db, no capture)
   gizmo --paths              print config and database locations
+                             (set GIZMO_HOME=<folder> to keep config and data in one folder)
   gizmo ocr [--hwnd N]       print the text in a window (default: the one in front) via Windows OCR
   gizmo --install-autostart  start at login (per-user)
   gizmo index [path]         index a repo for context packs (any path inside it)
