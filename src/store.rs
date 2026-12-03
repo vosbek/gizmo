@@ -123,6 +123,7 @@ fn init_schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(crate::code::index::SCHEMA)?;
     conn.execute_batch(crate::code::pack::SCHEMA)?;
     conn.execute_batch(crate::agent::SCHEMA)?;
+    conn.execute_batch(crate::llm::usage::SCHEMA)?;
     conn.execute_batch(crate::threads::SCHEMA)?;
     crate::threads::migrate(conn)?;
     migrate(conn)?;

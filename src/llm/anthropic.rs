@@ -96,6 +96,14 @@ impl Llm for Anthropic {
     }
 
     async fn chat(&self, system: &str, user: &str) -> Result<String> {
+        Ok(self.chat_usage(system, user).await?.0)
+    }
+
+    async fn chat_usage(
+        &self,
+        system: &str,
+        user: &str,
+    ) -> Result<(String, Option<super::usage::Usage>)> {
         let body = request_body(&self.model, self.max_tokens, system, user);
         let resp = self
             .http
@@ -114,8 +122,21 @@ impl Llm for Anthropic {
         if !status.is_success() && v.get("error").is_none() {
             bail!("Claude API returned {status}");
         }
-        response_text(&v)
+        Ok((response_text(&v)?, usage_of(&v, &self.model)))
     }
+}
+
+/// The `usage` block of a Messages API response; `model` names the model that answered.
+fn usage_of(v: &Value, asked: &str) -> Option<super::usage::Usage> {
+    let u = v.get("usage")?;
+    let n = |k: &str| u[k].as_i64().unwrap_or(0);
+    Some(super::usage::Usage {
+        model: v["model"].as_str().unwrap_or(asked).to_string(),
+        input: n("input_tokens"),
+        output: n("output_tokens"),
+        cache_write: n("cache_creation_input_tokens"),
+        cache_read: n("cache_read_input_tokens"),
+    })
 }
 
 #[cfg(test)]
@@ -169,6 +190,24 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("declined"));
+    }
+
+    #[test]
+    fn reads_usage_from_the_response() {
+        let v = json!({"model": "claude-sonnet-5-5", "content": [],
+            "usage": {"input_tokens": 12, "output_tokens": 34, "cache_read_input_tokens": 5}});
+        let u = usage_of(&v, "asked").unwrap();
+        assert_eq!(
+            (
+                u.model.as_str(),
+                u.input,
+                u.output,
+                u.cache_write,
+                u.cache_read
+            ),
+            ("claude-sonnet-5-5", 12, 34, 0, 5)
+        );
+        assert!(usage_of(&json!({"content": []}), "m").is_none());
     }
 
     #[test]

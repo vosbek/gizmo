@@ -15,6 +15,7 @@ mod bedrock;
 #[cfg(feature = "embedded")]
 mod embedded;
 mod local;
+pub mod usage;
 
 #[cfg(test)]
 pub(crate) use bedrock::{LoaderHook, TEST_LOADER};
@@ -23,6 +24,10 @@ pub(crate) use bedrock::{LoaderHook, TEST_LOADER};
 pub trait Llm: Send + Sync {
     fn name(&self) -> String;
     async fn chat(&self, system: &str, user: &str) -> Result<String>;
+    /// `chat`, plus the tokens it used when the provider reports them. `Metered` calls this.
+    async fn chat_usage(&self, system: &str, user: &str) -> Result<(String, Option<usage::Usage>)> {
+        Ok((self.chat(system, user).await?, None))
+    }
     /// Optional; return Ok(None) if the provider has no embedding model configured.
     async fn embed(&self, _text: &str) -> Result<Option<Vec<f32>>> {
         Ok(None)

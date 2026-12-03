@@ -234,6 +234,10 @@ pub struct LlmConfig {
     pub embedded: EmbeddedConfig,
     pub max_tokens: i32,
     pub temperature: f32,
+    /// US dollars per million tokens, for a model Gizmo has no list price for (a Bedrock
+    /// application inference profile ARN, say). 0 uses the built-in Claude API list prices.
+    pub price_input_per_mtok: f64,
+    pub price_output_per_mtok: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -377,6 +381,8 @@ impl Default for LlmConfig {
             // Current Claude models think by default and thinking counts toward this limit.
             max_tokens: 4000,
             temperature: 0.2,
+            price_input_per_mtok: 0.0,
+            price_output_per_mtok: 0.0,
         }
     }
 }
