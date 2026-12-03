@@ -12,6 +12,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use std::collections::HashMap;
 
+use crate::code::index::{row_to_symbol, Symbol, SYMBOL_SELECT};
+use crate::code::join::{symbol_entity, symbols_in_text};
 use crate::store::{is_sha, Store};
 
 /// Node kinds a capture can link. The core is shared by every tool; the rest is the code pack.
@@ -166,33 +168,44 @@ pub fn related(
     if limit_per_rel == 0 {
         return Ok(out);
     }
-    store.with_conn(|c| {
-        let Some(me) = describe_conn(c, subject)? else {
-            return Ok(());
+    let Some(me) = describe(store, subject)? else {
+        return Ok(out);
+    };
+    for rel in rels {
+        let mut rows = if *rel == Rel::PointsAt {
+            points_at(store, subject, &me)?
+        } else {
+            store.with_conn(|c| {
+                let q = Query {
+                    c,
+                    subject,
+                    me: &me,
+                    limit: limit_per_rel,
+                };
+                match rel {
+                    Rel::Mentions => q.mentions(),
+                    Rel::PartOf => q.part_of(),
+                    Rel::Anchors => q.anchors(),
+                    Rel::WorkedOn => q.worked_on(),
+                    Rel::DiscussedIn => q.discussed_in(),
+                    Rel::With => q.with(),
+                    Rel::CopiedFrom => q.copied_from(),
+                    Rel::Given => q.given(),
+                    Rel::Edited => q.edited(),
+                    Rel::Defines => q.defines(),
+                    Rel::Calls => q.calls(),
+                    Rel::Cochanges => q.cochanges(),
+                    Rel::Modifies => q.modifies(),
+                    Rel::Touches => q.touches(),
+                    Rel::PointsAt => Ok(vec![]),
+                }
+            })?
         };
-        let q = Query {
-            c,
-            subject,
-            me: &me,
-            limit: limit_per_rel,
-        };
-        for rel in rels {
-            let mut rows = match rel {
-                Rel::Mentions => q.mentions()?,
-                Rel::PartOf => q.part_of()?,
-                Rel::Anchors => q.anchors()?,
-                Rel::WorkedOn => q.worked_on()?,
-                Rel::DiscussedIn => q.discussed_in()?,
-                Rel::With => q.with()?,
-                Rel::CopiedFrom => q.copied_from()?,
-                _ => vec![],
-            };
-            rows.sort_by(|a, b| b.last.cmp(&a.last).then(b.count.cmp(&a.count)));
-            rows.truncate(limit_per_rel);
-            out.extend(rows);
-        }
-        Ok(())
-    })?;
+        // Facts from the code index carry no time; they keep the order their query gave.
+        rows.sort_by_key(|r| std::cmp::Reverse(r.last));
+        rows.truncate(limit_per_rel);
+        out.extend(rows);
+    }
     Ok(out)
 }
 
@@ -463,7 +476,8 @@ impl Query<'_> {
                 let mut st = self.c.prepare_cached(
                     "SELECT n.id, n.kind, n.key, n.label FROM event_nodes en
                      JOIN nodes n ON n.id = en.node_id
-                     WHERE en.event_id = ?1 AND en.source = 'capture' AND n.kind != 'file'
+                     WHERE en.event_id = ?1 AND en.source = 'capture'
+                       AND n.kind NOT IN ('file', 'symbol')
                      ORDER BY n.kind, n.key LIMIT ?2",
                 )?;
                 let mut rows = st.query(params![k.event_id, self.limit as i64])?;
@@ -751,6 +765,501 @@ impl Query<'_> {
         }
         Ok(out)
     }
+}
+
+// ---------------------------------------------------------------- code relations
+
+/// Kinds of symbol that are containers, not things one calls.
+const TYPES: &str = "'class','interface','enum'";
+
+/// A file in the code index that a `file` node (keyed by file name) can mean.
+struct IndexedFile {
+    id: i64,
+    repo_id: i64,
+    path: String,
+}
+
+fn row(rel: Rel, outgoing: bool, node: NodeRef, count: i64, evidence: Vec<String>) -> Related {
+    Related {
+        rel,
+        outgoing,
+        node,
+        count,
+        last: 0,
+        evidence,
+        derived: false,
+        minutes: None,
+    }
+}
+
+fn node_id(c: &Connection, kind: &str, key: &str) -> Result<Option<i64>> {
+    Ok(c.query_row(
+        "SELECT id FROM nodes WHERE kind = ?1 AND key = ?2",
+        params![kind, key],
+        |r| r.get(0),
+    )
+    .optional()?)
+}
+
+/// A symbol from the code index as a node reference; `id` is set once a capture has named it.
+fn symbol_ref(c: &Connection, s: &Symbol) -> Result<NodeRef> {
+    let e = symbol_entity(s);
+    Ok(NodeRef {
+        id: node_id(c, "symbol", &e.key)?,
+        kind: e.kind,
+        key: e.key,
+        label: e.label,
+    })
+}
+
+/// A repo-relative path as a `file` node reference (files are keyed by name).
+fn file_ref(c: &Connection, path: &str) -> Result<NodeRef> {
+    let key = path.rsplit('/').next().unwrap_or(path).to_lowercase();
+    Ok(NodeRef {
+        id: node_id(c, "file", &key)?,
+        kind: "file".into(),
+        key,
+        label: path.to_string(),
+    })
+}
+
+fn symbol_by_id(c: &Connection, id: i64) -> Result<Option<Symbol>> {
+    Ok(c.query_row(
+        &format!("{SYMBOL_SELECT} WHERE s.id = ?1"),
+        [id],
+        row_to_symbol,
+    )
+    .optional()?)
+}
+
+impl Query<'_> {
+    fn is_node(&self, kind: &str) -> Option<i64> {
+        match self.subject {
+            Subject::Node(id) if self.me.kind == kind => Some(*id),
+            _ => None,
+        }
+    }
+
+    /// Indexed files with this file node's name.
+    fn indexed_files(&self) -> Result<Vec<IndexedFile>> {
+        let mut st = self.c.prepare_cached(
+            "SELECT id, repo_id, path FROM code_files WHERE name = ?1 ORDER BY path LIMIT 8",
+        )?;
+        let v = st
+            .query_map([&self.me.key], |r| {
+                Ok(IndexedFile {
+                    id: r.get(0)?,
+                    repo_id: r.get(1)?,
+                    path: r.get(2)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+    /// The indexed symbols a symbol node ("repo/path#qualified") names.
+    fn indexed_symbols(&self) -> Result<Vec<Symbol>> {
+        let Some((file, qualified)) = self.me.key.rsplit_once('#') else {
+            return Ok(vec![]);
+        };
+        let name = file.rsplit('/').next().unwrap_or(file);
+        let mut st = self.c.prepare_cached(&format!(
+            "{SYMBOL_SELECT} WHERE f.name = ?1 AND lower(s.qualified) = ?2 LIMIT 8"
+        ))?;
+        let found: Vec<Symbol> = st
+            .query_map(params![name, qualified], row_to_symbol)?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(found
+            .into_iter()
+            .filter(|s| symbol_entity(s).key == self.me.key)
+            .collect())
+    }
+
+    /// pack → file: context packs that handed this file to an agent.
+    fn given(&self) -> Result<Vec<Related>> {
+        if self.is_node("file").is_none() {
+            return Ok(vec![]);
+        }
+        let mut st = self.c.prepare_cached(
+            "SELECT DISTINCT p.id, p.ts, p.task FROM context_packs p, json_each(p.files) j
+             WHERE json_valid(p.files)
+               AND (lower(j.value) = ?1 OR substr(lower(j.value), -length(?2)) = ?2)
+             ORDER BY p.ts DESC, p.id DESC LIMIT ?3",
+        )?;
+        let tail = format!("/{}", self.me.key);
+        let mut rows = st.query(params![self.me.key, tail, self.limit as i64])?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next()? {
+            let id: i64 = r.get(0)?;
+            let task: String = r.get(2)?;
+            let node = NodeRef {
+                kind: "pack".into(),
+                key: format!("#{id}"),
+                label: if task.trim().is_empty() {
+                    format!("pack #{id}")
+                } else {
+                    task.chars().take(120).collect()
+                },
+                id: None,
+            };
+            let mut rel = row(Rel::Given, false, node, 1, vec![format!("pack #{id}")]);
+            rel.last = r.get(1)?;
+            out.push(rel);
+        }
+        Ok(out)
+    }
+
+    /// session → file: agent sessions that edited this file.
+    fn edited(&self) -> Result<Vec<Related>> {
+        if self.is_node("file").is_none() {
+            return Ok(vec![]);
+        }
+        let mut st = self.c.prepare_cached(
+            "SELECT session, MAX(agent), COUNT(*), MAX(ts) FROM agent_edits
+             WHERE lower(path) = ?1 OR substr(lower(path), -length(?2)) = ?2
+             GROUP BY session ORDER BY MAX(ts) DESC LIMIT ?3",
+        )?;
+        let tail = format!("/{}", self.me.key);
+        let mut rows = st.query(params![self.me.key, tail, self.limit as i64])?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next()? {
+            let (session, agent): (String, String) = (r.get(0)?, r.get(1)?);
+            let id8: String = session.chars().take(8).collect();
+            let id8 = if id8.is_empty() {
+                "unknown".to_string()
+            } else {
+                id8
+            };
+            let node = NodeRef {
+                kind: "session".into(),
+                key: if session.is_empty() {
+                    "unknown".into()
+                } else {
+                    session
+                },
+                label: format!("{agent} session {id8}").trim().to_string(),
+                id: None,
+            };
+            let mut rel = row(
+                Rel::Edited,
+                false,
+                node,
+                r.get(2)?,
+                vec![format!("session {id8}")],
+            );
+            rel.last = r.get(3)?;
+            out.push(rel);
+        }
+        Ok(out)
+    }
+
+    /// file → the symbols it defines; symbol → its file. From the code index.
+    fn defines(&self) -> Result<Vec<Related>> {
+        let mut out = Vec::new();
+        if self.is_node("file").is_some() {
+            for f in self.indexed_files()? {
+                let mut st = self.c.prepare_cached(&format!(
+                    "{SYMBOL_SELECT} WHERE s.file_id = ?1 ORDER BY s.start_line LIMIT ?2"
+                ))?;
+                let syms: Vec<Symbol> = st
+                    .query_map(params![f.id, self.limit as i64], row_to_symbol)?
+                    .collect::<rusqlite::Result<_>>()?;
+                for s in syms {
+                    let at = format!("{}:{}", s.path, s.start_line);
+                    let node = symbol_ref(self.c, &s)?;
+                    out.push(row(
+                        Rel::Defines,
+                        true,
+                        node,
+                        1,
+                        vec!["code index".into(), at],
+                    ));
+                }
+            }
+        } else if self.is_node("symbol").is_some() {
+            for s in self.indexed_symbols()? {
+                let at = format!("{}:{}", s.path, s.start_line);
+                let node = file_ref(self.c, &s.path)?;
+                out.push(row(
+                    Rel::Defines,
+                    false,
+                    node,
+                    1,
+                    vec!["code index".into(), at],
+                ));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Calls matched by name, as the code index has them: approximate, and labelled so.
+    /// For a file: what it calls in other files, and who calls into it from other files.
+    fn calls(&self) -> Result<Vec<Related>> {
+        // (sql, first id, repo, second param) per direction; each gives (symbol id, call sites).
+        let mut queries: Vec<(bool, String, Vec<rusqlite::types::Value>)> = Vec::new();
+        if self.is_node("file").is_some() {
+            for f in self.indexed_files()? {
+                queries.push((
+                    true,
+                    format!(
+                        "SELECT s2.id, COUNT(*) FROM calls c
+                         JOIN symbols s2 ON s2.name = c.name
+                         JOIN code_files f2 ON f2.id = s2.file_id
+                         WHERE c.file_id = ?1 AND s2.file_id != ?1 AND f2.repo_id = ?2
+                           AND s2.kind NOT IN ({TYPES})
+                         GROUP BY s2.id ORDER BY COUNT(*) DESC, s2.id LIMIT ?3"
+                    ),
+                    vec![f.id.into(), f.repo_id.into()],
+                ));
+                queries.push((
+                    false,
+                    format!(
+                        "SELECT c.from_symbol, COUNT(*) FROM symbols s
+                         JOIN calls c ON c.name = s.name
+                         JOIN code_files f1 ON f1.id = c.file_id
+                         WHERE s.file_id = ?1 AND c.file_id != ?1 AND f1.repo_id = ?2
+                           AND c.from_symbol IS NOT NULL AND s.kind NOT IN ({TYPES})
+                         GROUP BY c.from_symbol ORDER BY COUNT(*) DESC, c.from_symbol LIMIT ?3"
+                    ),
+                    vec![f.id.into(), f.repo_id.into()],
+                ));
+            }
+        } else if self.is_node("symbol").is_some() {
+            for s in self.indexed_symbols()? {
+                queries.push((
+                    true,
+                    format!(
+                        "SELECT s2.id, COUNT(*) FROM calls c
+                         JOIN symbols s2 ON s2.name = c.name
+                         JOIN code_files f2 ON f2.id = s2.file_id
+                         WHERE c.from_symbol = ?1 AND s2.id != ?1 AND f2.repo_id = ?2
+                           AND s2.kind NOT IN ({TYPES})
+                         GROUP BY s2.id ORDER BY COUNT(*) DESC, s2.id LIMIT ?3"
+                    ),
+                    vec![s.id.into(), s.repo_id.into()],
+                ));
+                queries.push((
+                    false,
+                    "SELECT c.from_symbol, COUNT(*) FROM calls c
+                     JOIN code_files f1 ON f1.id = c.file_id
+                     WHERE c.name = ?4 AND f1.repo_id = ?2 AND c.from_symbol IS NOT NULL
+                       AND c.from_symbol != ?1
+                     GROUP BY c.from_symbol ORDER BY COUNT(*) DESC, c.from_symbol LIMIT ?3"
+                        .to_string(),
+                    vec![s.id.into(), s.repo_id.into(), s.name.clone().into()],
+                ));
+            }
+        }
+        let mut out = Vec::new();
+        for (outgoing, sql, mut args) in queries {
+            let name = (args.len() == 3).then(|| args.remove(2));
+            args.push((self.limit as i64).into());
+            args.extend(name);
+            let found: Vec<(i64, i64)> = {
+                let mut st = self.c.prepare_cached(&sql)?;
+                let v = st
+                    .query_map(rusqlite::params_from_iter(args.iter()), |r| {
+                        Ok((r.get(0)?, r.get(1)?))
+                    })?
+                    .collect::<rusqlite::Result<_>>()?;
+                v
+            };
+            for (id, sites) in found {
+                if let Some(s) = symbol_by_id(self.c, id)? {
+                    let node = symbol_ref(self.c, &s)?;
+                    let mut rel = row(
+                        Rel::Calls,
+                        outgoing,
+                        node,
+                        sites,
+                        vec!["code index (name-based)".into()],
+                    );
+                    rel.derived = true;
+                    out.push(rel);
+                }
+            }
+        }
+        out.truncate(self.limit * 2);
+        Ok(out)
+    }
+
+    /// file ↔ file: changed in the same commits, counted from git log by the indexer.
+    fn cochanges(&self) -> Result<Vec<Related>> {
+        if self.is_node("file").is_none() {
+            return Ok(vec![]);
+        }
+        let mut out = Vec::new();
+        for f in self.indexed_files()? {
+            let mut st = self.c.prepare_cached(
+                "SELECT CASE WHEN a = ?2 THEN b ELSE a END, n FROM cochange
+                 WHERE repo_id = ?1 AND (a = ?2 OR b = ?2) ORDER BY n DESC LIMIT ?3",
+            )?;
+            let pairs: Vec<(String, i64)> = st
+                .query_map(params![f.repo_id, f.path, self.limit as i64], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            for (path, n) in pairs {
+                let node = file_ref(self.c, &path)?;
+                out.push(row(
+                    Rel::Cochanges,
+                    true,
+                    node,
+                    n,
+                    vec![format!("git log ×{n}")],
+                ));
+            }
+        }
+        out.sort_by_key(|r| std::cmp::Reverse(r.count));
+        Ok(out)
+    }
+
+    /// commit → the files and symbols it changed (the names its capture recorded; git has
+    /// the content); file or symbol → the commits that changed it.
+    fn modifies(&self) -> Result<Vec<Related>> {
+        let mut out = Vec::new();
+        match self.subject {
+            Subject::Commit(sha) => {
+                let Some(k) = commit_of(self.c, sha)? else {
+                    return Ok(out);
+                };
+                let mut st = self.c.prepare_cached(
+                    "SELECT n.id, n.kind, n.key, n.label FROM event_nodes en
+                     JOIN nodes n ON n.id = en.node_id
+                     WHERE en.event_id = ?1 AND en.source = 'capture'
+                       AND n.kind IN ('file', 'symbol')
+                     ORDER BY n.kind, n.key LIMIT ?2",
+                )?;
+                let mut rows = st.query(params![k.event_id, self.limit as i64])?;
+                while let Some(r) = rows.next()? {
+                    let evidence =
+                        vec![format!("commit {}", short(sha)), format!("#{}", k.event_id)];
+                    let mut rel = row(Rel::Modifies, true, node_ref(r)?, 1, evidence);
+                    rel.last = k.ts;
+                    out.push(rel);
+                }
+            }
+            Subject::Node(id) if matches!(self.me.kind.as_str(), "file" | "symbol") => {
+                let mut st = self.c.prepare_cached(
+                    "SELECT e.id, e.ts, e.title, k.sha FROM event_nodes en
+                     JOIN events e ON e.id = en.event_id AND e.kind = 'commit'
+                     LEFT JOIN commits k ON k.event_id = e.id
+                     WHERE en.node_id = ?1 AND en.source = 'capture'
+                     ORDER BY e.ts DESC, e.id DESC LIMIT ?2",
+                )?;
+                let mut rows = st.query(params![id, self.limit as i64])?;
+                while let Some(r) = rows.next()? {
+                    let event: i64 = r.get(0)?;
+                    let title: String = r.get(2)?;
+                    let sha: Option<String> = r.get(3)?;
+                    let (node, evidence) = match sha {
+                        Some(sha) => (
+                            NodeRef {
+                                kind: "commit".into(),
+                                label: format!("{} {}", short(&sha), title).trim().to_string(),
+                                key: sha.clone(),
+                                id: None,
+                            },
+                            vec![format!("commit {}", short(&sha)), format!("#{event}")],
+                        ),
+                        // Captured before commits were recorded by SHA.
+                        None => (
+                            capture_ref(event, "commit", &title),
+                            vec![format!("#{event}")],
+                        ),
+                    };
+                    let mut rel = row(Rel::Modifies, false, node, 1, evidence);
+                    rel.last = r.get(1)?;
+                    out.push(rel);
+                }
+            }
+            _ => {}
+        }
+        Ok(out)
+    }
+
+    /// thread → the files its captures name, with how each was touched.
+    fn touches(&self) -> Result<Vec<Related>> {
+        let Subject::Thread(id) = self.subject else {
+            return Ok(vec![]);
+        };
+        let mut g = Groups::new(Rel::Touches, true);
+        let mut how: HashMap<i64, Vec<(&'static str, i64)>> = HashMap::new();
+        let mut st = self.c.prepare_cached(
+            "SELECT n.id, n.kind, n.key, n.label, e.id, e.ts, e.kind, e.title FROM event_threads et
+             JOIN event_nodes en ON en.event_id = et.event_id AND en.source = 'capture'
+             JOIN nodes n ON n.id = en.node_id AND n.kind = 'file'
+             JOIN events e ON e.id = et.event_id
+             WHERE et.thread_id = ?1 ORDER BY e.ts DESC, e.id DESC LIMIT ?2",
+        )?;
+        let mut rows = st.query(params![id, SCAN_MAX])?;
+        while let Some(r) = rows.next()? {
+            let node = node_ref(r)?;
+            let (event, kind, title): (i64, String, String) = (r.get(4)?, r.get(6)?, r.get(7)?);
+            let verb = match kind.as_str() {
+                "commit" => "committed",
+                "agent" if title.contains(" edited ") => "edited",
+                "agent" => "asked",
+                "focus" => "focused",
+                "clipboard" => "copied",
+                "note" => "noted",
+                _ => "mentioned",
+            };
+            let counts = how.entry(node.id.unwrap_or(0)).or_default();
+            match counts.iter_mut().find(|(v, _)| *v == verb) {
+                Some((_, n)) => *n += 1,
+                None => counts.push((verb, 1)),
+            }
+            g.add(node, r.get(5)?, format!("#{event}"));
+        }
+        let mut out = g.done();
+        for r in &mut out {
+            let mut evidence: Vec<String> = how
+                .get(&r.node.id.unwrap_or(0))
+                .into_iter()
+                .flatten()
+                .map(|(verb, n)| format!("{verb} ×{n}"))
+                .collect();
+            evidence.append(&mut r.evidence);
+            r.evidence = evidence;
+        }
+        Ok(out)
+    }
+}
+
+/// error → symbol: stack frames in the captures that mention the error, resolved against the
+/// code index. Runs outside the store lock because `symbols_in_text` takes it itself.
+fn points_at(store: &Store, subject: &Subject, me: &NodeRef) -> Result<Vec<Related>> {
+    let Subject::Node(id) = subject else {
+        return Ok(vec![]);
+    };
+    if me.kind != "error" {
+        return Ok(vec![]);
+    }
+    let captures: Vec<(i64, i64, String)> = store.with_conn(|c| {
+        let mut st = c.prepare_cached(
+            "SELECT e.id, e.ts, e.text FROM event_nodes en JOIN events e ON e.id = en.event_id
+             WHERE en.node_id = ?1 AND en.source = 'capture' AND e.text != ''
+             ORDER BY e.ts DESC, e.id DESC LIMIT 20",
+        )?;
+        let v = st
+            .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    })?;
+    let mut found = Vec::new();
+    for (event, ts, text) in &captures {
+        for sym in symbols_in_text(store, text)? {
+            found.push((sym, *event, *ts));
+        }
+    }
+    store.with_conn(|c| {
+        let mut g = Groups::new(Rel::PointsAt, true);
+        for (sym, event, ts) in &found {
+            g.add(symbol_ref(c, sym)?, *ts, format!("#{event}"));
+        }
+        Ok(g.done())
+    })
 }
 
 /// Nodes (matching `filter`) linked by the captures that link node ?1.
@@ -1335,5 +1844,435 @@ mod tests {
         assert!(resolve(&s, "no such thing").unwrap().is_empty());
         assert!(resolve(&s, "%").unwrap().is_empty());
         assert!(resolve(&s, "  ").unwrap().is_empty());
+    }
+    // ------------------------------------------------------------ code relations
+
+    struct Quiet;
+    #[async_trait::async_trait]
+    impl crate::llm::Llm for Quiet {
+        fn name(&self) -> String {
+            "quiet".into()
+        }
+        async fn chat(&self, _s: &str, _u: &str) -> Result<String> {
+            Ok(String::new())
+        }
+    }
+
+    const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+    const SESSION: &str = "0a1b2c3d4e5f60718293";
+
+    /// A real indexed git repo (as in `pack::tests`) with one piece of work on it: a commit
+    /// for DEV-9, a stack trace in a note, a pack handed to an agent and an edit by it.
+    struct CodeWorld {
+        s: Store,
+        _tmp: tempfile::TempDir,
+        commit: i64,
+        note: i64,
+        edit: i64,
+        pack: i64,
+        thread: i64,
+    }
+
+    fn code_world() -> CodeWorld {
+        use crate::code::{index, pack};
+        let git = |dir: &std::path::Path, args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .current_dir(dir)
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            assert!(ok, "git {args:?}");
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("svc");
+        let src = root.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(
+            src.join("Filter.java"),
+            "class Filter {\n  void check(String k) {\n    if (seen(k)) throw new IllegalStateException(k);\n  }\n  boolean seen(String k) { return false; }\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            src.join("Retry.java"),
+            "class Retry {\n  void run(Filter f) {\n    f.check(\"x\");\n  }\n}\n",
+        )
+        .unwrap();
+        git(&root, &["init", "-q"]);
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-qm", "init"]);
+        for i in 0..2 {
+            for f in ["Retry.java", "Filter.java"] {
+                let text = std::fs::read_to_string(src.join(f)).unwrap();
+                std::fs::write(src.join(f), format!("{text}// {i}\n")).unwrap();
+            }
+            git(&root, &["commit", "-qam", "both"]);
+        }
+        let s = Store::open_in_memory().unwrap();
+        index::register(&s, &src).unwrap().unwrap();
+        let repo = index::repos(&s).unwrap().remove(0);
+        index::index_repo(&s, &repo).unwrap();
+        index::mine_cochange(&s, &repo).unwrap();
+        let cwd = root.to_str().unwrap().to_string();
+
+        let a = crate::assist::Assistant {
+            store: s.clone(),
+            llm: std::sync::Arc::new(Quiet),
+            redactor: std::sync::Arc::new(extract::Redactor::new(&[])),
+        };
+        let commit = a
+            .commit(&crate::assist::CommitIn {
+                repo: "svc".into(),
+                branch: "feature/DEV-9-retry".into(),
+                sha: SHA.into(),
+                subject: "DEV-9 guard retries".into(),
+                body: String::new(),
+                files: vec!["src/Filter.java".into(), "src/Retry.java".into()],
+                root: Some(cwd.clone()),
+                hunks: vec![crate::code::join::Hunk {
+                    path: "src/Filter.java".into(),
+                    start: 3,
+                    count: 1,
+                }],
+            })
+            .unwrap();
+        let text = "IllegalStateException\n  at Filter.check(Filter.java:3)\n DEV-9";
+        let note = s.insert_event("note", "", "boom", text, 0).unwrap();
+        s.link_event(note, &extract::from_text(text), 1.0).unwrap();
+        threads::assign(&s, note, true).unwrap();
+        let pack = pack::build(
+            &s,
+            &pack::Request {
+                task: "DEV-9 is failing again",
+                cwd: Some(&cwd),
+                budget_tokens: 2000,
+                session: SESSION,
+                agent: "claude",
+            },
+        )
+        .unwrap()
+        .id;
+        let hook = crate::agent::HookEvent {
+            agent: "claude".into(),
+            event: "PostToolUse".into(),
+            session: SESSION.into(),
+            cwd: cwd.clone(),
+            tool: "Edit".into(),
+            edited: vec![format!("{cwd}/src/Filter.java")],
+            ..Default::default()
+        };
+        assert_eq!(
+            crate::agent::record_edits(&s, &hook).unwrap(),
+            ["src/Filter.java"]
+        );
+        let edit = event(
+            &s,
+            store_now(),
+            "agent",
+            "Claude Code",
+            "Claude Code edited src/Filter.java",
+            0,
+            &[
+                Entity::new("file", "Filter.java"),
+                Entity::new("ticket", "DEV-9"),
+            ],
+        );
+        let thread = s
+            .with_conn(|c| {
+                Ok(c.query_row(
+                    "SELECT thread_id FROM event_threads WHERE event_id = ?1",
+                    [commit],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        CodeWorld {
+            s,
+            _tmp: tmp,
+            commit,
+            note,
+            edit,
+            pack,
+            thread,
+        }
+    }
+
+    fn store_now() -> i64 {
+        crate::store::now_ms()
+    }
+
+    fn keys(s: &Store, subject: &Subject, rel: Rel, outgoing: bool) -> Vec<String> {
+        related(s, subject, &[rel], 25)
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.outgoing == outgoing)
+            .map(|r| format!("{}:{}", r.node.kind, r.node.key))
+            .collect()
+    }
+
+    #[test]
+    fn defines_and_calls_for_a_file() {
+        let w = code_world();
+        let filter = node(&w.s, "file", "filter.java");
+        let defs = related(&w.s, &filter, &[Rel::Defines], 25).unwrap();
+        let names: Vec<&str> = defs.iter().map(|r| r.node.label.as_str()).collect();
+        assert!(
+            names.contains(&"Filter.check") && names.contains(&"Filter.seen"),
+            "{names:?}"
+        );
+        assert!(defs
+            .iter()
+            .all(|r| r.outgoing && !r.derived && r.evidence[0] == "code index"));
+        assert!(defs
+            .iter()
+            .any(|r| r.evidence.contains(&"src/Filter.java:2".to_string())));
+        // The symbol the commit changed has a node, so the row can be opened.
+        let check = defs
+            .iter()
+            .find(|r| r.node.label == "Filter.check")
+            .unwrap();
+        assert_eq!(check.node.key, "svc/src/filter.java#filter.check");
+        assert!(check.node.id.is_some());
+
+        // Who calls into this file; what Retry.java calls. Name-based, and labelled so.
+        let calls = related(&w.s, &filter, &[Rel::Calls], 25).unwrap();
+        let run = calls
+            .iter()
+            .find(|r| r.node.label == "Retry.run")
+            .expect("caller");
+        assert!(!run.outgoing && run.derived);
+        assert_eq!(run.evidence, ["code index (name-based)"]);
+        assert!(
+            calls.iter().all(|r| r.node.label != "Filter.seen"),
+            "calls inside the file are not listed"
+        );
+        let retry = node(&w.s, "file", "retry.java");
+        assert_eq!(
+            keys(&w.s, &retry, Rel::Calls, true),
+            ["symbol:svc/src/filter.java#filter.check"]
+        );
+
+        // The same from a symbol.
+        let sym = node(&w.s, "symbol", "svc/src/filter.java#filter.check");
+        assert_eq!(
+            keys(&w.s, &sym, Rel::Calls, true),
+            ["symbol:svc/src/filter.java#filter.seen"]
+        );
+        assert_eq!(
+            keys(&w.s, &sym, Rel::Calls, false),
+            ["symbol:svc/src/retry.java#retry.run"]
+        );
+        let def = related(&w.s, &sym, &[Rel::Defines], 25).unwrap();
+        assert_eq!(def.len(), 1);
+        assert_eq!(
+            (
+                def[0].node.kind.as_str(),
+                def[0].node.label.as_str(),
+                def[0].outgoing
+            ),
+            ("file", "src/Filter.java", false)
+        );
+        assert_eq!(Subject::Node(def[0].node.id.unwrap()), filter);
+    }
+
+    #[test]
+    fn edited_and_given_for_a_file() {
+        let w = code_world();
+        let filter = node(&w.s, "file", "filter.java");
+        let edited = related(&w.s, &filter, &[Rel::Edited], 25).unwrap();
+        assert_eq!(edited.len(), 1);
+        assert_eq!(edited[0].evidence, ["session 0a1b2c3d"]);
+        assert_eq!(
+            (edited[0].node.kind.as_str(), edited[0].node.key.as_str()),
+            ("session", SESSION)
+        );
+        assert!(
+            edited[0].node.label.contains("claude"),
+            "{}",
+            edited[0].node.label
+        );
+        assert!(!edited[0].outgoing && edited[0].last > 0);
+        assert_eq!(
+            rows(&w.s, &filter, Rel::Given),
+            [(
+                format!("pack:#{}", w.pack),
+                vec![format!("pack #{}", w.pack)]
+            )]
+        );
+        let given = &related(&w.s, &filter, &[Rel::Given], 25).unwrap()[0];
+        assert_eq!(given.node.label, "DEV-9 is failing again");
+        // A file no agent touched has neither.
+        w.s.link_event(w.note, &[Entity::new("file", "Other.java")], 0.0)
+            .unwrap();
+        let other = node(&w.s, "file", "other.java");
+        assert!(related(&w.s, &other, &[Rel::Edited, Rel::Given], 25)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn modifies_by_commit_subject() {
+        let w = code_world();
+        let commit = Subject::Commit(SHA.into());
+        assert_eq!(resolve(&w.s, &SHA[..10]).unwrap()[0], commit);
+        let mut files = keys(&w.s, &commit, Rel::Modifies, true);
+        files.sort();
+        assert_eq!(
+            files,
+            [
+                "file:filter.java",
+                "file:retry.java",
+                "symbol:svc/src/filter.java#filter.check"
+            ]
+        );
+        let r = &related(&w.s, &commit, &[Rel::Modifies], 25).unwrap()[0];
+        assert_eq!(
+            r.evidence,
+            ["commit 0123456".to_string(), format!("#{}", w.commit)]
+        );
+        // What its message names is a mention; what it changed is not repeated there.
+        let mut named = keys(&w.s, &commit, Rel::Mentions, true);
+        named.sort();
+        assert_eq!(
+            named,
+            ["branch:svc@feature/dev-9-retry", "repo:svc", "ticket:dev-9"]
+        );
+        assert_eq!(
+            keys(&w.s, &commit, Rel::PartOf, true),
+            [format!("thread:{}", w.thread)]
+        );
+        // And from the file: the commits that changed it.
+        let filter = node(&w.s, "file", "filter.java");
+        assert_eq!(
+            rows(&w.s, &filter, Rel::Modifies),
+            [(
+                format!("commit:{SHA}"),
+                vec!["commit 0123456".to_string(), format!("#{}", w.commit)]
+            )]
+        );
+        // A commit capture with no SHA (older data) is still listed, as a capture.
+        let old = event(
+            &w.s,
+            5,
+            "commit",
+            "git",
+            "svc: old",
+            0,
+            &[Entity::new("file", "Filter.java")],
+        );
+        let m = rows(&w.s, &filter, Rel::Modifies);
+        assert_eq!(m[1], (format!("capture:#{old}"), ev(&[old])));
+    }
+
+    #[test]
+    fn touches_counts_by_kind_for_a_thread() {
+        let w = code_world();
+        let r = related(&w.s, &Subject::Thread(w.thread), &[Rel::Touches], 25).unwrap();
+        let filter = r
+            .iter()
+            .find(|r| r.node.key == "filter.java")
+            .expect("Filter.java");
+        assert_eq!(filter.count, 3);
+        assert!(filter.outgoing);
+        assert_eq!(
+            filter.evidence,
+            [
+                "edited ×1".to_string(),
+                "noted ×1".into(),
+                "committed ×1".into(),
+                format!("#{}", w.edit),
+                format!("#{}", w.note),
+                format!("#{}", w.commit)
+            ]
+        );
+        let retry = r
+            .iter()
+            .find(|r| r.node.key == "retry.java")
+            .expect("Retry.java");
+        assert_eq!(
+            retry.evidence,
+            ["committed ×1".to_string(), format!("#{}", w.commit)]
+        );
+        assert!(r.iter().all(|r| r.node.kind == "file"));
+    }
+
+    #[test]
+    fn points_at_resolves_a_stack_frame() {
+        let w = code_world();
+        let err = node(&w.s, "error", "illegalstateexception");
+        assert_eq!(
+            rows(&w.s, &err, Rel::PointsAt),
+            [(
+                "symbol:svc/src/filter.java#filter.check".to_string(),
+                ev(&[w.note])
+            )]
+        );
+        // An error seen with no frame that resolves points at nothing.
+        let e = event(
+            &w.s,
+            9,
+            "note",
+            "",
+            "x",
+            0,
+            &[Entity::new("error", "TimeoutError")],
+        );
+        w.s.set_event_text(e, "TimeoutError at Nowhere.java:1")
+            .unwrap();
+        let other = node(&w.s, "error", "timeouterror");
+        assert!(related(&w.s, &other, &[Rel::PointsAt], 25)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn cochanges_from_git_log() {
+        let w = code_world();
+        let filter = node(&w.s, "file", "filter.java");
+        let r = related(&w.s, &filter, &[Rel::Cochanges], 25).unwrap();
+        assert_eq!(r.len(), 1);
+        assert_eq!(
+            (r[0].node.key.as_str(), r[0].node.label.as_str()),
+            ("retry.java", "src/Retry.java")
+        );
+        assert_eq!(r[0].evidence, [format!("git log ×{}", r[0].count)]);
+        assert!(r[0].count >= 2 && r[0].node.id.is_some());
+    }
+
+    #[test]
+    fn code_rows_all_carry_evidence() {
+        let w = code_world();
+        let mut seen = std::collections::HashSet::new();
+        let mut all: Vec<Subject> =
+            w.s.with_conn(|c| {
+                let mut st = c.prepare("SELECT id FROM nodes")?;
+                let v = st
+                    .query_map([], |r| Ok(Subject::Node(r.get(0)?)))?
+                    .collect::<rusqlite::Result<_>>()?;
+                Ok(v)
+            })
+            .unwrap();
+        all.push(Subject::Thread(w.thread));
+        all.push(Subject::Commit(SHA.into()));
+        for subject in all {
+            for r in related(&w.s, &subject, &[], 25).unwrap() {
+                assert!(!r.evidence.is_empty(), "{subject:?} {:?}", r.rel);
+                assert!(!r.node.label.is_empty() && !r.node.key.is_empty() && r.count > 0);
+                seen.insert(r.rel);
+            }
+        }
+        for rel in [
+            Rel::Given,
+            Rel::Edited,
+            Rel::Defines,
+            Rel::Calls,
+            Rel::Cochanges,
+            Rel::Modifies,
+            Rel::Touches,
+            Rel::PointsAt,
+        ] {
+            assert!(seen.contains(&rel), "{rel:?} never produced a row");
+        }
     }
 }
