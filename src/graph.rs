@@ -2055,11 +2055,11 @@ mod tests {
         index::mine_cochange(&s, &repo).unwrap();
         let cwd = root.to_str().unwrap().to_string();
 
-        let a = crate::assist::Assistant {
-            store: s.clone(),
-            llm: std::sync::Arc::new(Quiet),
-            redactor: std::sync::Arc::new(extract::Redactor::new(&[])),
-        };
+        let a = crate::assist::Assistant::new(
+            s.clone(),
+            std::sync::Arc::new(Quiet),
+            std::sync::Arc::new(extract::Redactor::new(&[])),
+        );
         let commit = a
             .commit(&crate::assist::CommitIn {
                 repo: "svc".into(),

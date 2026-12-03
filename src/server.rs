@@ -122,7 +122,7 @@ async fn index() -> Html<&'static str> {
 
 async fn status(State(s): State<AppState>) -> ApiResult {
     Ok(Json(json!({
-        "model": s.assistant.llm.name(),
+        "model": s.assistant.llm().name(),
         "paused": s.paused.load(Ordering::Relaxed),
     })))
 }
@@ -583,7 +583,7 @@ async fn about(State(s): State<AppState>) -> ApiResult {
         "info": *s.info,
         "autostart": autostart,
         "notice_ack": ack,
-        "model": s.assistant.llm.name(),
+        "model": s.assistant.llm().name(),
     })))
 }
 

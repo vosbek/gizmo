@@ -4,7 +4,7 @@
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use crate::extract::{self, Entity, Redactor};
 use crate::llm::Llm;
@@ -45,7 +45,9 @@ impl Action {
 
 pub struct Assistant {
     pub store: Store,
-    pub llm: Arc<dyn Llm>,
+    /// The model, swappable while running (Settings). Read it with `llm()` once per action,
+    /// so a call in flight finishes on the model it started with.
+    llm: RwLock<Arc<dyn Llm>>,
     pub redactor: Arc<Redactor>,
 }
 
@@ -118,6 +120,25 @@ pub struct Answer {
 }
 
 impl Assistant {
+    pub fn new(store: Store, llm: Arc<dyn Llm>, redactor: Arc<Redactor>) -> Self {
+        Self {
+            store,
+            llm: RwLock::new(llm),
+            redactor,
+        }
+    }
+
+    /// The current model. Hold the returned handle for the whole action.
+    pub fn llm(&self) -> Arc<dyn Llm> {
+        self.llm.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Swap the model; the next `llm()` returns it. Calls already holding the old one finish on it.
+    #[allow(dead_code)] // called by the Settings API (next task)
+    pub fn set_llm(&self, llm: Arc<dyn Llm>) {
+        *self.llm.write().unwrap_or_else(|e| e.into_inner()) = llm;
+    }
+
     /// Save a note / paste. Returns the event id.
     pub async fn note(&self, text: &str, pinned: bool) -> Result<i64> {
         let text = self.redactor.apply(text);
@@ -130,7 +151,7 @@ impl Assistant {
         ents.extend(code_symbols(&self.store, &text));
         self.store.link_event(id, &ents, 1.0)?;
         crate::threads::assign(&self.store, id, true)?;
-        if let Ok(Some(v)) = self.llm.embed(&text).await {
+        if let Ok(Some(v)) = self.llm().embed(&text).await {
             self.store.put_embedding(id, &v)?;
         }
         Ok(id)
@@ -200,7 +221,7 @@ impl Assistant {
             clip(&ev.text, 6000)
         );
         let raw = self
-            .llm
+            .llm()
             .chat("You extract structured data. Output JSON only.", &prompt)
             .await?;
         let json = raw
@@ -228,7 +249,7 @@ impl Assistant {
     /// Grounded Q&A: retrieve from FTS (+ embeddings if available) and answer with citations.
     pub async fn ask(&self, question: &str) -> Result<Answer> {
         let mut sources = self.store.search(question, 12)?;
-        if let Ok(Some(q)) = self.llm.embed(question).await {
+        if let Ok(Some(q)) = self.llm().embed(question).await {
             for (_, id) in self.store.nearest(&q, 8)? {
                 if !sources.iter().any(|e| e.id == id) {
                     if let Some(e) = self.store.get_event(id)? {
@@ -275,7 +296,8 @@ impl Assistant {
             if ctx.is_empty() { "(nothing matched)".into() } else { ctx },
             question
         );
-        let text = self.llm.chat(PERSONA, &user).await?;
+        let llm = self.llm();
+        let text = llm.chat(PERSONA, &user).await?;
         self.store.insert_event(
             "ai",
             "gizmo",
@@ -286,7 +308,7 @@ impl Assistant {
         Ok(Answer {
             text,
             sources,
-            model: self.llm.name(),
+            model: llm.name(),
         })
     }
 
@@ -310,7 +332,8 @@ impl Assistant {
             working_on.join("\n- "),
             clip(&text, 24_000)
         );
-        let answer = self.llm.chat(PERSONA, &user).await?;
+        let llm = self.llm();
+        let answer = llm.chat(PERSONA, &user).await?;
         let id = self
             .store
             .insert_event("ai", "gizmo", &format!("{action:?}"), &answer, 0)?;
@@ -318,7 +341,7 @@ impl Assistant {
         Ok(Answer {
             text: answer,
             sources: vec![],
-            model: self.llm.name(),
+            model: llm.name(),
         })
     }
 
@@ -333,13 +356,14 @@ impl Assistant {
              (3) loose ends I probably need to follow up on, \
              (4) one observation about where my time went."
         );
-        let text = self.llm.chat(PERSONA, &user).await?;
+        let llm = self.llm();
+        let text = llm.chat(PERSONA, &user).await?;
         self.store
             .insert_event("ai", "gizmo", "Daily digest", &text, 0)?;
         Ok(Answer {
             text,
             sources: vec![],
-            model: self.llm.name(),
+            model: llm.name(),
         })
     }
 
@@ -445,13 +469,14 @@ impl Assistant {
              Give me: (1) one sentence on where I left off, (2) the open loops I most likely need to close, \
              with the evidence for each, (3) the first three things to do this morning, in order. Be specific."
         );
-        let text = self.llm.chat(PERSONA, &user).await?;
+        let llm = self.llm();
+        let text = llm.chat(PERSONA, &user).await?;
         self.store
             .insert_event("ai", "gizmo", "Morning brief", &text, 0)?;
         Ok(Answer {
             text,
             sources: vec![],
-            model: self.llm.name(),
+            model: llm.name(),
         })
     }
 
@@ -577,13 +602,37 @@ mod tests {
     }
 
     fn assistant() -> Assistant {
-        Assistant {
-            store: Store::open_in_memory().unwrap(),
-            llm: Arc::new(Echo),
-            redactor: Arc::new(Redactor::new(
+        Assistant::new(
+            Store::open_in_memory().unwrap(),
+            Arc::new(Echo),
+            Arc::new(Redactor::new(
                 &crate::config::PrivacyConfig::default().redact_patterns,
             )),
+        )
+    }
+
+    struct Named(&'static str);
+    #[async_trait]
+    impl Llm for Named {
+        fn name(&self) -> String {
+            self.0.into()
         }
+        async fn chat(&self, _s: &str, _u: &str) -> Result<String> {
+            Ok(self.0.into())
+        }
+    }
+
+    #[tokio::test]
+    async fn set_llm_swaps_for_next_call() {
+        let a = assistant();
+        a.set_llm(Arc::new(Named("echo-a")));
+        assert_eq!(a.llm().name(), "echo-a");
+        let held = a.llm();
+        a.set_llm(Arc::new(Named("echo-b")));
+        assert_eq!(a.llm().name(), "echo-b");
+        // A call already holding the old model finishes on it.
+        assert_eq!(held.chat("", "").await.unwrap(), "echo-a");
+        assert_eq!(a.llm().chat("", "").await.unwrap(), "echo-b");
     }
 
     #[test]

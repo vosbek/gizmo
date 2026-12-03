@@ -179,7 +179,8 @@ pub struct LlmConfig {
 pub struct AnthropicConfig {
     /// Claude API model ID, e.g. claude-sonnet-5-5 or claude-haiku-5-5.
     pub model: String,
-    /// Leave empty to read ANTHROPIC_API_KEY from the environment (keeps the key out of this file).
+    /// Legacy. Prefer saving the key in Settings (Credential Manager), which wins over this;
+    /// leave empty to fall back to ANTHROPIC_API_KEY from the environment.
     pub api_key: String,
     pub base_url: String,
 }

@@ -1,5 +1,5 @@
 //! Model providers behind one trait. Pick one in config.toml:
-//!   anthropic — Claude API; key from ANTHROPIC_API_KEY (or `[llm.anthropic].api_key`)
+//!   anthropic — Claude API; key from Credential Manager (Settings), `[llm.anthropic].api_key`, or ANTHROPIC_API_KEY
 //!   bedrock  — Converse API; `chat_model` is your application inference profile ARN
 //!   local    — any OpenAI-compatible server on localhost (llama.cpp, Ollama, Foundry Local)
 //!   embedded — a GGUF model hosted in-process with candle (build with `--features embedded`)

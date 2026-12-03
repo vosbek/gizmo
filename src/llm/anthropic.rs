@@ -1,5 +1,6 @@
-//! Claude via the Anthropic Messages API. The key comes from `[llm.anthropic].api_key`, or
-//! ANTHROPIC_API_KEY when that is empty, so it never has to sit in config.toml.
+//! Claude via the Anthropic Messages API. The key comes from Windows Credential Manager
+//! (saved from Settings), then the legacy `[llm.anthropic].api_key`, then ANTHROPIC_API_KEY,
+//! so it never has to sit in config.toml.
 
 use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
@@ -18,8 +19,12 @@ pub struct Anthropic {
 
 impl Anthropic {
     pub fn new(cfg: &LlmConfig) -> Result<Self> {
-        let key = resolve_key(&cfg.anthropic.api_key, super::env_var("ANTHROPIC_API_KEY"))
-            .context("set ANTHROPIC_API_KEY or [llm.anthropic].api_key in config.toml")?;
+        let key = resolve_key(
+            crate::secret::get(crate::secret::ANTHROPIC_KEY),
+            &cfg.anthropic.api_key,
+            super::env_var("ANTHROPIC_API_KEY"),
+        )
+        .context("save a Claude API key in Settings, or set ANTHROPIC_API_KEY")?;
         Ok(Self {
             http: super::http_client(super::CALL_TIMEOUT, false),
             url: format!(
@@ -33,12 +38,13 @@ impl Anthropic {
     }
 }
 
-fn resolve_key(configured: &str, env: Option<String>) -> Option<String> {
-    let configured = configured.trim();
-    if !configured.is_empty() {
-        return Some(configured.to_string());
-    }
-    env.map(|k| k.trim().to_string()).filter(|k| !k.is_empty())
+/// First non-blank of: Credential Manager, config.toml (legacy), environment.
+fn resolve_key(stored: Option<String>, configured: &str, env: Option<String>) -> Option<String> {
+    [stored, Some(configured.to_string()), env]
+        .into_iter()
+        .flatten()
+        .map(|k| k.trim().to_string())
+        .find(|k| !k.is_empty())
 }
 
 /// No `temperature`: current Claude models reject it, so `[llm].temperature` is ignored here.
@@ -117,17 +123,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn configured_key_wins_then_env_then_none() {
+    fn stored_key_wins_then_configured_then_env_then_none() {
         assert_eq!(
-            resolve_key(" cfg ", Some("env".into())).as_deref(),
+            resolve_key(Some(" cred ".into()), "cfg", Some("env".into())).as_deref(),
+            Some("cred")
+        );
+        assert_eq!(
+            resolve_key(Some(" ".into()), " cfg ", Some("env".into())).as_deref(),
             Some("cfg")
         );
         assert_eq!(
-            resolve_key("", Some(" env ".into())).as_deref(),
+            resolve_key(None, "", Some(" env ".into())).as_deref(),
             Some("env")
         );
-        assert_eq!(resolve_key("", Some("  ".into())), None);
-        assert_eq!(resolve_key("", None), None);
+        assert_eq!(resolve_key(None, "", Some("  ".into())), None);
+        assert_eq!(resolve_key(None, "", None), None);
     }
 
     #[test]

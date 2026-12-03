@@ -15,6 +15,7 @@ mod llm;
 mod logfile;
 mod mcp;
 mod ocr;
+mod secret;
 mod server;
 mod setup;
 #[cfg(feature = "tray")]
@@ -279,11 +280,11 @@ fn main() -> Result<()> {
     };
     tracing::info!("model: {}", llm.name());
 
-    let assistant = Arc::new(assist::Assistant {
-        store: store.clone(),
+    let assistant = Arc::new(assist::Assistant::new(
+        store.clone(),
         llm,
-        redactor: Arc::new(extract::Redactor::new(&cfg.privacy.redact_patterns)),
-    });
+        Arc::new(extract::Redactor::new(&cfg.privacy.redact_patterns)),
+    ));
     let index_kick = Arc::new(AtomicBool::new(false));
     if cfg.code.enabled {
         code::index::Indexer {
