@@ -1,7 +1,7 @@
 // Threads: workstreams Gizmo groups captures into, by branch, ticket or by hand.
-import { ApiError, EventsTag, GizmoEvent, ThreadSummary, postJson } from "#domain/Api"
+import { ApiError, EventsTag, GizmoEvent, Handover, ThreadSummary, postJson } from "#domain/Api"
 import { clip, clock, minutes } from "#domain/format"
-import { GetThreadEvents, GetThreads } from "#queries/Gizmo"
+import { GetThreadEvents, GetThreads, GetThreadTeam } from "#queries/Gizmo"
 import { ErrorNote, EventTable } from "#components/Views"
 import { ChangeEvent } from "../pages/SearchPage.ts"
 import { Command, Component, UiSchema } from "@effect/ui"
@@ -125,6 +125,30 @@ const ThreadRow = <M>(
     )
   )
 
+// What teammates' agents did on this thread's branch, from their pushed handovers.
+const TeamNotes = <M>(h: Html.H<M>, team: ReadonlyArray<Handover>) =>
+  team.length > 0 &&
+  h.div.class("thread-team").children(
+    h.h3.class("small").children("From the team"),
+    team.map((t) =>
+      h.div.key(`${t.author}@${t.branch}`).class("team-note").children(
+        h.div.children(
+          h.strong.children(t.author),
+          h.span.class("muted small").children(` · updated ${clock(t.updated)} · ${t.branch}`)
+        ),
+        t.commits.length > 0 &&
+          h.div.class("small").children(`Commits: ${t.commits.slice(-3).map((c) => c.text).join("; ")}`),
+        t.edits.length > 0 &&
+          h.div.class("small mono muted").children(t.edits.slice(0, 6).map((f) => f.path).join(", ")),
+        h.ul.class("lastwords").children(
+          t.prompts.slice(-3).map((p) =>
+            h.li.key(String(p.ts)).children(h.span.class("muted").children(`${p.by}: `), clip(p.text, 160))
+          )
+        )
+      )
+    )
+  )
+
 export const ThreadsBlock = Html.component({
   name: "ThreadsBlock",
   model: Schema.Struct({
@@ -138,7 +162,8 @@ export const ThreadsBlock = Html.component({
   events: ThreadsBlockEvents,
   queries: {
     threads: { query: GetThreads, args: () => ({}) },
-    timeline: { query: GetThreadEvents, args: ({ model }) => (model.open === null ? undefined : { id: model.open }) }
+    timeline: { query: GetThreadEvents, args: ({ model }) => (model.open === null ? undefined : { id: model.open }) },
+    team: { query: GetThreadTeam, args: ({ model }) => (model.open === null ? undefined : { id: model.open }) }
   }
 }).make({
   init: () => ({ open: null, renaming: null, draft: "", newName: "", error: null }),
@@ -178,7 +203,7 @@ export const ThreadsBlock = Html.component({
     ClickedOpen: ($, { text }) => $.emit(ThreadsBlockEvents.RequestedWorkbench({ text }))
   },
   view: (h, model) => {
-    const { threads, timeline } = h.queries
+    const { team, threads, timeline } = h.queries
     const shown = AsyncResult.isSuccess(threads) ? threads.value.filter((t) => t.status !== "done") : []
     const rows = {
       onPin: (e: GizmoEvent) => ThreadsBlockMessage.ClickedPin({ id: e.id, pinned: !e.pinned }),
@@ -225,6 +250,7 @@ export const ThreadsBlock = Html.component({
                 },
                 model.open === t.id
               ),
+            model.open === t.id && AsyncResult.isSuccess(team) && TeamNotes(h, team.value.team),
             model.open === t.id && AsyncResult.isSuccess(timeline) &&
               h.div.class("thread-timeline").children(EventTable(h, timeline.value.events, rows))
           )
@@ -237,6 +263,7 @@ export const ThreadsBlock = Html.component({
   Component.provide([
     GetThreads.layer,
     GetThreadEvents.layer,
+    GetThreadTeam.layer,
     UpdateThread.layer,
     MergeThread.layer,
     CreateThread.layer,

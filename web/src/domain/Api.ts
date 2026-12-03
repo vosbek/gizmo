@@ -73,6 +73,20 @@ export const ThreadSummary = Schema.Struct({
 })
 export type ThreadSummary = typeof ThreadSummary.Type
 
+// A teammate's handover for a branch, fetched through git (refs/gizmo/threads).
+const HandoverNote = Schema.Struct({ ts: Schema.Number, by: Schema.String, text: Schema.String })
+export const Handover = Schema.Struct({
+  repo: Schema.String,
+  branch: Schema.String,
+  author: Schema.String,
+  updated: Schema.Number,
+  thread: Schema.String,
+  prompts: Schema.Array(HandoverNote),
+  edits: Schema.Array(Schema.Struct({ path: Schema.String, count: Schema.Number })),
+  commits: Schema.Array(HandoverNote)
+})
+export type Handover = typeof Handover.Type
+
 export const Resume = Schema.Struct({
   day_start: Schema.Number,
   day_end: Schema.Number,

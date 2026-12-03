@@ -59,6 +59,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/threads", get(list_threads).post(create_thread))
         .route("/api/threads/{id}", get(thread_events).post(change_thread))
         .route("/api/threads/{id}/merge", post(merge_thread))
+        .route("/api/threads/{id}/team", get(thread_team))
+        .route("/api/team/handover", post(team_handover))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             only_localhost,
@@ -302,6 +304,8 @@ async fn agent_event(
     };
 
     let store = s.store.clone();
+    let cwd = ev.cwd.clone();
+    let team = tokio::task::spawn_blocking(move || team_context(&cwd));
     let pack = tokio::task::spawn_blocking(move || {
         crate::code::pack::build(
             &store,
@@ -317,12 +321,33 @@ async fn agent_event(
     .await
     .map_err(|e| err(e.into()))?
     .map_err(err)?;
-    let context = if pack.items.is_empty() {
-        String::new()
-    } else {
-        pack.markdown
+    let team = team.await.unwrap_or_default();
+    let context = match (pack.items.is_empty(), team.is_empty()) {
+        (true, _) => team,
+        (false, true) => pack.markdown,
+        (false, false) => format!(
+            "{}
+
+{team}",
+            pack.markdown
+        ),
     };
     Ok(Json(json!({ "context": context, "pack_id": pack.id })))
+}
+
+/// Teammates' handovers for the branch checked out at `cwd`; empty on any failure.
+fn team_context(cwd: &str) -> String {
+    let Some(root) = crate::code::index::git_root(std::path::Path::new(cwd)) else {
+        return String::new();
+    };
+    let Some(branch) = crate::threads::git_branch(&root) else {
+        return String::new();
+    };
+    if crate::threads::branch_entities("repo", &branch).is_empty() {
+        return String::new(); // default branch: no thread
+    }
+    let team = crate::team::read_team(&root, &branch, &crate::team::author(&root));
+    crate::team::render(&team, 1_800)
 }
 
 async fn agent_stats(State(s): State<AppState>, Query(w): Query<Window>) -> ApiResult {
@@ -485,6 +510,56 @@ async fn merge_thread(
 ) -> ApiResult {
     crate::threads::merge(&s.store, id, m.into).map_err(err)?;
     Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct HandoverReq {
+    repo: String,
+    branch: String,
+    author: String,
+}
+/// What the pre-push hook publishes for this branch (null when there's nothing to share).
+async fn team_handover(State(s): State<AppState>, Json(r): Json<HandoverReq>) -> ApiResult {
+    let h = crate::team::build(&s.store, &r.repo, &r.branch, &r.author).map_err(err)?;
+    Ok(Json(json!(h)))
+}
+
+/// Teammates' handovers for a thread's branches, from refs already fetched.
+async fn thread_team(State(s): State<AppState>, Path(id): Path<i64>) -> ApiResult {
+    let store = s.store.clone();
+    let team =
+        tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<crate::team::Handover>> {
+            let anchors: Vec<String> = store.with_conn(|c| {
+                let mut st = c.prepare(
+                    "SELECT n.label FROM thread_members tm JOIN nodes n ON n.id = tm.node_id
+                 WHERE tm.thread_id = ?1 AND tm.anchor = 1 AND n.kind = 'branch'",
+                )?;
+                let rows = st
+                    .query_map([id], |r| r.get(0))?
+                    .collect::<Result<_, _>>()?;
+                Ok(rows)
+            })?;
+            let repos = crate::code::index::repos(&store)?;
+            let mut out = Vec::new();
+            for a in anchors {
+                let Some((repo, branch)) = a.split_once('@') else {
+                    continue;
+                };
+                if let Some(r) = repos.iter().find(|r| r.name.eq_ignore_ascii_case(repo)) {
+                    let root = std::path::Path::new(&r.root);
+                    out.extend(crate::team::read_team(
+                        root,
+                        branch,
+                        &crate::team::author(root),
+                    ));
+                }
+            }
+            Ok(out)
+        })
+        .await
+        .map_err(|e| err(e.into()))?
+        .map_err(err)?;
+    Ok(Json(json!({ "team": team })))
 }
 
 #[derive(Deserialize)]

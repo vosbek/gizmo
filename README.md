@@ -92,6 +92,25 @@ capture into one, with no model:
 
 Threads add three small tables and no background work.
 
+### Team threads
+
+`gizmo hook install` in a repo shares its threads with everyone who can read the repo, through
+git, with no server:
+
+- **Publish**: when you push a branch, the pre-push hook writes a handover for that branch's thread
+  to `refs/gizmo/threads/<branch>/<you>` and pushes it alongside (in the background; the push
+  never waits). The ref holds a single `handover.json`, it never appears in branch history or PRs,
+  and each update keeps the previous one as its parent.
+- **What's in it**: the agent prompts on that branch (redacted when they were captured), the files
+  agents edited, and your commits. Nothing personal: no window titles, screen text, clipboard or
+  browsing.
+- **Fetch**: the install adds `+refs/gizmo/*:refs/gizmo/*` to origin's fetch refspecs, so your
+  normal `git fetch` or `git pull` brings teammates' handovers.
+- **Use**: an agent starting on a branch gets "From your team on this branch" in its context
+  (teammates' commits, files and recent prompts), and the thread on Today shows it.
+
+To stop sharing a repo, delete the `# gizmo` line from `.git/hooks/pre-push`.
+
 ## Context engine
 
 ```

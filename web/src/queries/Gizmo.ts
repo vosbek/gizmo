@@ -6,6 +6,7 @@ import {
   EventsTag,
   FocusStats,
   GraphData,
+  Handover,
   NodeContext,
   Resume,
   SearchResults,
@@ -121,5 +122,16 @@ export class GetThreadEvents extends Query.Service<GetThreadEvents>()("gizmo/Get
 }) {
   static readonly layer = this.toLayer(({ id }) =>
     getJson<{ events: ReadonlyArray<GizmoEvent> }>(`/api/threads/${id}`)
+  )
+}
+
+export class GetThreadTeam extends Query.Service<GetThreadTeam>()("gizmo/GetThreadTeam", {
+  args: { id: Schema.Number },
+  success: Schema.Struct({ team: Schema.Array(Handover) }),
+  error: ApiError,
+  staleTime: "2 minutes"
+}) {
+  static readonly layer = this.toLayer(({ id }) =>
+    getJson<{ team: ReadonlyArray<Handover> }>(`/api/threads/${id}/team`)
   )
 }

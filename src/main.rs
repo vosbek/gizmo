@@ -16,6 +16,7 @@ mod server;
 #[cfg(feature = "tray")]
 mod shell;
 mod store;
+mod team;
 mod threads;
 
 use anyhow::Result;
@@ -54,7 +55,7 @@ fn main() -> Result<()> {
     }
     // Subcommands that talk to an already-running Gizmo.
     match args.get(1).map(String::as_str) {
-        Some("mcp") | Some("commit") | Some("agent-hook") | Some("index") => {
+        Some("mcp") | Some("commit") | Some("team-push") | Some("agent-hook") | Some("index") => {
             let port = config::Config::load_or_create(&paths.config_file)?.port;
             // Short-lived helper processes (hooks, MCP, commit): one thread is plenty.
             let rt = tokio::runtime::Builder::new_current_thread()
@@ -63,6 +64,12 @@ fn main() -> Result<()> {
             return match args[1].as_str() {
                 "mcp" => rt.block_on(mcp::serve(port)),
                 "commit" => rt.block_on(gitcap::send_head(port)),
+                "team-push" => {
+                    let remote = args.get(2).map(String::as_str).unwrap_or("origin");
+                    // Runs in the background from pre-push: never fail the user's push.
+                    let _ = rt.block_on(gitcap::team_push(port, remote));
+                    Ok(())
+                }
                 "agent-hook" => {
                     let agent = args.get(2).map(String::as_str).unwrap_or("claude");
                     let event = args.get(3).map(String::as_str).unwrap_or("");
@@ -280,7 +287,8 @@ fn attach_console() {
 
 const HOOK_HELP: &str = "gizmo hook <command> [--project]
 
-  install          post-commit hook in the current git repo
+  install          commit and push hooks in the current git repo: captures commits,
+                   shares this repo's threads with the team through git
   install-claude   Claude Code   ~/.claude/settings.json      (--project: .claude/settings.json)
   install-codex    Codex CLI     ~/.codex/hooks.json + MCP     (--project: .codex/hooks.json)
   install-copilot  Copilot       ~/.copilot/hooks/gizmo.json   (--project: .github/hooks/gizmo.json)
@@ -297,9 +305,10 @@ USAGE
   gizmo ocr [--hwnd N]       print the text in a window (default: the one in front) via Windows OCR
   gizmo --install-autostart  start at login (per-user)
   gizmo index [path]         index a repo for context packs (any path inside it)
-  gizmo hook install         add a post-commit hook to the current git repo
+  gizmo hook install         add commit and push hooks to the current git repo (team threads)
   gizmo hook install-agents  context hooks for Claude Code, Codex CLI and Copilot (add --project for repo-level)
   gizmo commit               send HEAD to Gizmo (what the hook runs)
+  gizmo team-push [remote]   publish this branch's thread handover (what the pre-push hook runs)
   gizmo mcp                  MCP server over stdio for Claude Code:
                                claude mcp add gizmo -- <path-to>/gizmo.exe mcp";
 

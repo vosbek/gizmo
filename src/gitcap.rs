@@ -1,6 +1,7 @@
 //! Git integration.
-//!   gizmo hook install   add a post-commit hook to the repo in the current directory
-//!   gizmo commit         (called by the hook) send HEAD's commit to the running Gizmo
+//!   gizmo hook install   add post-commit and pre-push hooks to the repo in the current directory
+//!   gizmo commit         (post-commit) send HEAD's commit to the running Gizmo
+//!   gizmo team-push      (pre-push) publish this branch's thread handover to the team (team.rs)
 //!
 //! Commits become first-class graph events: repo ↔ files ↔ tickets ↔ branch,
 //! which is the strongest signal Gizmo gets about what you actually shipped.
@@ -80,18 +81,59 @@ fn remote_name() -> Option<String> {
     Some(format!("{owner}/{name}"))
 }
 
+/// Called by the pre-push hook: write this branch's handover and push it to `remote`.
+pub async fn team_push(port: u16, remote: &str) -> Result<()> {
+    let root = PathBuf::from(git(&["rev-parse", "--show-toplevel"])?);
+    let branch = git(&["rev-parse", "--abbrev-ref", "HEAD"])?;
+    // Same repo name agent hooks anchor threads on (threads::branch_at).
+    let repo = root
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let author = crate::team::author(&root);
+    let v = crate::mcp::Client::new(port)
+        .post(
+            "/api/team/handover",
+            json!({ "repo": repo, "branch": branch, "author": author }),
+        )
+        .await?;
+    if v.is_null() {
+        return Ok(());
+    }
+    let h: crate::team::Handover = serde_json::from_value(v)?;
+    let name = crate::team::publish(&root, &h)?;
+    crate::team::push(&root, remote, &name)
+}
+
 pub fn install_hook() -> Result<()> {
     let hooks = PathBuf::from(git(&["rev-parse", "--git-path", "hooks"])?);
     std::fs::create_dir_all(&hooks)?;
-    let hook = hooks.join("post-commit");
     let exe = std::env::current_exe()?
         .to_string_lossy()
         .replace('\\', "/");
-    let line = format!("\"{exe}\" commit >/dev/null 2>&1 &  # gizmo");
+    add_hook_line(
+        &hooks,
+        "post-commit",
+        &format!("\"{exe}\" commit >/dev/null 2>&1 &  # gizmo"),
+    )?;
+    // $1 is the remote being pushed to. In the background so a push never waits on Gizmo.
+    add_hook_line(
+        &hooks,
+        "pre-push",
+        &format!("\"{exe}\" team-push \"$1\" >/dev/null 2>&1 &  # gizmo"),
+    )?;
+    let root = PathBuf::from(git(&["rev-parse", "--show-toplevel"])?);
+    if crate::team::install_fetch(&root)? {
+        println!("git fetch from origin now brings your team's threads (refs/gizmo/*)");
+    }
+    Ok(())
+}
 
+fn add_hook_line(hooks: &std::path::Path, name: &str, line: &str) -> Result<()> {
+    let hook = hooks.join(name);
     let existing = std::fs::read_to_string(&hook).unwrap_or_default();
     if existing.contains("# gizmo") {
-        println!("Gizmo hook already installed in {}", hook.display());
+        println!("Gizmo {name} hook already installed in {}", hook.display());
         return Ok(());
     }
     let content = if existing.is_empty() {

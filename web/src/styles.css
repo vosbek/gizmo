@@ -218,3 +218,6 @@ img.art { object-fit: cover; }
 .thread-new input { width: 200px; padding: 6px 10px; }
 .thread-rename input { max-width: 360px; padding: 6px 10px; }
 .thread-timeline { margin-top: 8px; }
+.thread-team { margin-top: 8px; padding: 8px 12px; background: var(--surface); border-radius: var(--r); }
+.thread-team h3 { margin: 0 0 4px; font-weight: 600; }
+.team-note + .team-note { border-top: 1px solid var(--line); margin-top: 6px; padding-top: 6px; }
