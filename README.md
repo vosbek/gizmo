@@ -76,6 +76,22 @@ Edges are `co_occurs` (seen together), `followed_by` (you moved from A to B), an
 tied to where you copied it). A repo from git (`acme/claims-api`) and from a VS Code title
 (`claims-api`) are the same node.
 
+### Threads
+
+A thread is one workstream: a branch, a ticket, or something you name yourself. Gizmo files each
+capture into one, with no model:
+
+- A capture that names a ticket (`PAY-142`) or a non-default branch (`claims-api@feature/retry`)
+  joins the thread anchored on it, or starts one. A branch named after a ticket joins that ticket's
+  thread. `main`, `master`, `develop` and similar don't start threads.
+- Agent prompts and edits carry the branch checked out in their working directory; commits carry
+  theirs; focused windows carry the branch of the repo in their title.
+- Anything else (a page, a file, an error) joins the thread it has been seen with most, if any.
+  Screen text can join a thread but never starts one.
+- Threads are renamed, parked, closed and merged on Today. A capture you move by hand stays put.
+
+Threads add three small tables and no background work.
+
 ## Context engine
 
 ```

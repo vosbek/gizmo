@@ -169,8 +169,17 @@ impl Capturer {
         let id = self
             .store
             .insert_event("focus", &app, &title, "", 2 * poll.as_millis() as i64)?;
-        let ents = extract::from_window(process, &title);
+        let mut ents = extract::from_window(process, &title);
+        // In a repo's window, the checked-out branch says which workstream this is.
+        if let Some(repo) = ents
+            .iter()
+            .find(|e| e.kind == "repo")
+            .map(|e| e.label.clone())
+        {
+            ents.extend(crate::threads::branch_of_repo_named(&self.store, &repo));
+        }
         let node_ids = self.store.link_event(id, &ents, 0.0)?;
+        let _ = crate::threads::assign(&self.store, id, true);
         Ok(Focus {
             process: process.to_string(),
             title,
@@ -212,6 +221,7 @@ impl Capturer {
         let mut ents = extract::from_text(&text);
         ents.extend(crate::assist::code_symbols(&self.store, &text));
         let ids = self.store.link_event(id, &ents, 0.5)?;
+        let _ = crate::threads::assign(&self.store, id, true);
         // Tie the snippet to whatever you were working in when you copied it.
         if let Some(f) = focus {
             self.store.attach_nodes(id, &f.node_ids)?;
@@ -347,6 +357,8 @@ impl OcrWorker {
         if let Ok(ids) = self.store.link_event(job.event_id, &ents, 0.25) {
             let _ = self.store.link_nodes(&job.node_ids, &ids, "mentions", 0.25);
         }
+        // Screen text can join this window to a thread, never start one (a Jira board isn't a workstream).
+        let _ = crate::threads::assign(&self.store, job.event_id, false);
     }
 }
 

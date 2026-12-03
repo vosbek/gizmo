@@ -7,6 +7,7 @@ import { ChangeEvent } from "../pages/SearchPage.ts"
 import { Command, Component, UiSchema } from "@effect/ui"
 import { Button } from "@effect/ui-kit"
 import { ArtSlot, type Slot } from "../art/Art.ts"
+import { ThreadsBlock } from "#components/ThreadsBlock"
 import { Html } from "@effect/ui/html"
 import { Effect, Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
@@ -23,7 +24,8 @@ export const TodayPageMessage = UiSchema.TaggedEnum({
   ClickedPin: { id: Schema.Number, pinned: Schema.Boolean },
   ClickedDelete: { id: Schema.Number },
   ClickedOpen: { text: Schema.String },
-  ToggledShortSpans: { show: Schema.Boolean }
+  ToggledShortSpans: { show: Schema.Boolean },
+  RequestedWorkbenchThreads: { text: Schema.String }
 })
 
 export const TodayPageEvents = UiSchema.TaggedEnum({
@@ -152,7 +154,8 @@ export const TodayPage = Html.component({
     ClickedPin: ($, { id, pinned }) => $.run(ChangeEvent.make({ id, op: pinned ? "pin" : "unpin" })),
     ClickedDelete: ($, { id }) => $.run(ChangeEvent.make({ id, op: "delete" })),
     ClickedOpen: ($, { text }) => $.emit(TodayPageEvents.RequestedWorkbench({ text })),
-    ToggledShortSpans: ($, { show }) => $.evolve({ showShort: show })
+    ToggledShortSpans: ($, { show }) => $.evolve({ showShort: show }),
+    RequestedWorkbenchThreads: ($, { text }) => $.emit(TodayPageEvents.RequestedWorkbench({ text }))
   },
   view: (h, model) => {
     const { focus, resume, timeline } = h.queries
@@ -221,6 +224,10 @@ export const TodayPage = Html.component({
               copied: model.copied === "brief"
             })
         ),
+
+      ThreadsBlock(h, {
+        onEmit: { RequestedWorkbench: ({ text }) => TodayPageMessage.RequestedWorkbenchThreads({ text }) }
+      }),
 
       // ---- today ----
       h.section.class("block").children(

@@ -129,6 +129,7 @@ impl Assistant {
         let mut ents = extract::from_text(&text);
         ents.extend(code_symbols(&self.store, &text));
         self.store.link_event(id, &ents, 1.0)?;
+        crate::threads::assign(&self.store, id, true)?;
         if let Ok(Some(v)) = self.llm.embed(&text).await {
             self.store.put_embedding(id, &v)?;
         }
@@ -153,6 +154,7 @@ impl Assistant {
             self.store
                 .insert_event("commit", "git", &self.redactor.apply(&title), &text, 0)?;
         let mut ents = vec![Entity::new("repo", &c.repo)];
+        ents.extend(crate::threads::branch_entities(&c.repo, &c.branch));
         for f in c.files.iter().take(25) {
             let name = f.rsplit('/').next().unwrap_or(f);
             ents.push(Entity::new("file", name));
@@ -174,6 +176,7 @@ impl Assistant {
             }
         }
         self.store.link_event(id, &ents, 1.0)?;
+        crate::threads::assign(&self.store, id, true)?;
         Ok(id)
     }
 

@@ -125,6 +125,7 @@ fn init_schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(crate::code::index::SCHEMA)?;
     conn.execute_batch(crate::code::pack::SCHEMA)?;
     conn.execute_batch(crate::agent::SCHEMA)?;
+    conn.execute_batch(crate::threads::SCHEMA)?;
     Ok(())
 }
 
@@ -379,6 +380,18 @@ impl Store {
                 minutes: r.get(1)?,
             })
         })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// A thread's captures, newest first.
+    pub fn thread_events(&self, thread_id: i64, limit: usize) -> Result<Vec<Event>> {
+        let c = self.conn.lock().unwrap();
+        let mut st = c.prepare(
+            "SELECT e.id, e.ts, e.kind, e.app, e.title, e.text, e.duration_ms, e.pinned
+             FROM event_threads et JOIN events e ON e.id = et.event_id
+             WHERE et.thread_id = ?1 ORDER BY e.ts DESC LIMIT ?2",
+        )?;
+        let rows = st.query_map(params![thread_id, limit as i64], row_to_event)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 

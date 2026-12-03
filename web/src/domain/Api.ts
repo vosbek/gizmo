@@ -58,6 +58,21 @@ export const FocusStats = Schema.Struct({
 })
 export type FocusStats = typeof FocusStats.Type
 
+// A workstream: captures grouped by branch, ticket or by hand.
+export const ThreadSummary = Schema.Struct({
+  id: Schema.Number,
+  name: Schema.String,
+  status: Schema.String,
+  auto: Schema.Boolean,
+  last_active: Schema.Number,
+  minutes: Schema.Number,
+  minutes_total: Schema.Number,
+  events: Schema.Number,
+  anchors: Schema.Array(Schema.String),
+  last_title: Schema.String
+})
+export type ThreadSummary = typeof ThreadSummary.Type
+
 export const Resume = Schema.Struct({
   day_start: Schema.Number,
   day_end: Schema.Number,

@@ -10,6 +10,7 @@ import {
   Resume,
   SearchResults,
   Status,
+  ThreadSummary,
   Timeline,
   getJson
 } from "#domain/Api"
@@ -99,4 +100,26 @@ export class GetEvent extends Query.Service<GetEvent>()("gizmo/GetEvent", {
   tags: [EventsTag]
 }) {
   static readonly layer = this.toLayer(({ id }) => getJson<GizmoEvent | null>(`/api/event/${id}`))
+}
+
+export class GetThreads extends Query.Service<GetThreads>()("gizmo/GetThreads", {
+  success: Schema.Array(ThreadSummary),
+  error: ApiError,
+  staleTime: "30 seconds",
+  refetchInterval: "60 seconds",
+  tags: [EventsTag]
+}) {
+  static readonly layer = this.toLayer(() => getJson<ReadonlyArray<ThreadSummary>>("/api/threads"))
+}
+
+export class GetThreadEvents extends Query.Service<GetThreadEvents>()("gizmo/GetThreadEvents", {
+  args: { id: Schema.Number },
+  success: Schema.Struct({ events: Schema.Array(GizmoEvent) }),
+  error: ApiError,
+  staleTime: "30 seconds",
+  tags: [EventsTag]
+}) {
+  static readonly layer = this.toLayer(({ id }) =>
+    getJson<{ events: ReadonlyArray<GizmoEvent> }>(`/api/threads/${id}`)
+  )
 }

@@ -98,6 +98,8 @@ pub struct Symbol {
 
 pub fn norm(p: &Path) -> String {
     let s = p.to_string_lossy().replace('\\', "/");
+    // `canonicalize` on Windows returns verbatim paths (\\?\C:\...); agents report plain ones.
+    let s = s.strip_prefix("//?/").unwrap_or(&s);
     s.trim_end_matches('/').to_string()
 }
 
@@ -497,5 +499,17 @@ impl Indexer {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn norm_drops_the_windows_verbatim_prefix() {
+        assert_eq!(norm(Path::new(r"\\?\C:\devl\archviz\")), "C:/devl/archviz");
+        assert_eq!(norm(Path::new("C:/devl/archviz")), "C:/devl/archviz");
+        assert_eq!(norm(Path::new("/home/me/repo/")), "/home/me/repo");
     }
 }

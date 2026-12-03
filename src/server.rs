@@ -55,6 +55,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/enrich/{id}", post(enrich))
         .route("/api/pin/{id}", post(pin))
         .route("/api/event/{id}", get(get_event).delete(remove))
+        .route("/api/event/{id}/thread", post(put_on_thread))
+        .route("/api/threads", get(list_threads).post(create_thread))
+        .route("/api/threads/{id}", get(thread_events).post(change_thread))
+        .route("/api/threads/{id}/merge", post(merge_thread))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             only_localhost,
@@ -258,11 +262,13 @@ async fn agent_event(
                 .store
                 .insert_event("agent", &agent_name, &title, "", 0)
                 .map_err(err)?;
-            let ents: Vec<_> = rels
+            let mut ents: Vec<_> = rels
                 .iter()
                 .map(|r| crate::extract::Entity::new("file", r.rsplit('/').next().unwrap_or(r)))
                 .collect();
+            ents.extend(crate::threads::branch_at(&ev.cwd));
             s.store.link_event(id, &ents, 0.5).map_err(err)?;
+            crate::threads::assign(&s.store, id, true).map_err(err)?;
         }
         return Ok(Json(json!({ "context": "" })));
     }
@@ -281,9 +287,10 @@ async fn agent_event(
             .store
             .insert_event("agent", &agent_name, &title, &redacted, 0)
             .map_err(err)?;
-        s.store
-            .link_event(id, &crate::extract::from_text(&redacted), 0.5)
-            .map_err(err)?;
+        let mut ents = crate::extract::from_text(&redacted);
+        ents.extend(crate::threads::branch_at(&ev.cwd));
+        s.store.link_event(id, &ents, 0.5).map_err(err)?;
+        crate::threads::assign(&s.store, id, true).map_err(err)?;
         (redacted, s.prompt_budget)
     } else if is_start(&ev.event) {
         (
@@ -416,6 +423,80 @@ struct PinReq {
 }
 async fn pin(State(s): State<AppState>, Path(id): Path<i64>, Json(r): Json<PinReq>) -> ApiResult {
     s.store.set_pinned(id, r.pinned).map_err(err)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct ThreadsQuery {
+    #[serde(default)]
+    status: String,
+}
+async fn list_threads(State(s): State<AppState>, Query(q): Query<ThreadsQuery>) -> ApiResult {
+    let today = store::start_of_today_ms();
+    Ok(Json(json!(crate::threads::list(
+        &s.store, &q.status, today, 60
+    )
+    .map_err(err)?)))
+}
+
+#[derive(Deserialize)]
+struct NewThread {
+    name: String,
+}
+async fn create_thread(State(s): State<AppState>, Json(t): Json<NewThread>) -> ApiResult {
+    Ok(Json(
+        json!({ "id": crate::threads::create(&s.store, &t.name).map_err(err)? }),
+    ))
+}
+
+async fn thread_events(State(s): State<AppState>, Path(id): Path<i64>) -> ApiResult {
+    Ok(Json(
+        json!({ "events": s.store.thread_events(id, 200).map_err(err)? }),
+    ))
+}
+
+#[derive(Deserialize)]
+struct ThreadChange {
+    name: Option<String>,
+    status: Option<String>,
+}
+async fn change_thread(
+    State(s): State<AppState>,
+    Path(id): Path<i64>,
+    Json(c): Json<ThreadChange>,
+) -> ApiResult {
+    if let Some(name) = c.name {
+        crate::threads::rename(&s.store, id, &name).map_err(err)?;
+    }
+    if let Some(status) = c.status {
+        crate::threads::set_status(&s.store, id, &status).map_err(err)?;
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct MergeReq {
+    into: i64,
+}
+async fn merge_thread(
+    State(s): State<AppState>,
+    Path(id): Path<i64>,
+    Json(m): Json<MergeReq>,
+) -> ApiResult {
+    crate::threads::merge(&s.store, id, m.into).map_err(err)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct PutOnThread {
+    thread_id: i64,
+}
+async fn put_on_thread(
+    State(s): State<AppState>,
+    Path(id): Path<i64>,
+    Json(p): Json<PutOnThread>,
+) -> ApiResult {
+    crate::threads::assign_manual(&s.store, id, p.thread_id).map_err(err)?;
     Ok(Json(json!({ "ok": true })))
 }
 

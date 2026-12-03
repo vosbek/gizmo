@@ -16,6 +16,7 @@ mod server;
 #[cfg(feature = "tray")]
 mod shell;
 mod store;
+mod threads;
 
 use anyhow::Result;
 use std::net::SocketAddr;
@@ -156,6 +157,16 @@ fn main() -> Result<()> {
     } else {
         store::Store::open(&paths.db_file)?
     };
+
+    {
+        // One-time: thread what was captured before threads existed. Off the startup path.
+        let store = store.clone();
+        std::thread::spawn(move || match threads::backfill(&store) {
+            Ok(0) => {}
+            Ok(n) => tracing::info!("threaded {n} earlier captures"),
+            Err(e) => tracing::warn!("thread backfill failed: {e:#}"),
+        });
+    }
 
     if !demo_mode {
         capture::Capturer::new(
