@@ -3,15 +3,10 @@
   "repo": "gizmo",
   "branch": "claude-ocr-hardening",
   "author": "Matt",
-  "updated": 1796308743474,
+  "updated": 1796309183106,
   "thread": "gizmo · claude-ocr-hardening",
   "workstream": "",
   "prompts": [
-    {
-      "ts": 1796273279511,
-      "by": "Claude Code",
-      "text": "names can be shared anywhere"
-    },
     {
       "ts": 1796273710195,
       "by": "Claude Code",
@@ -81,6 +76,11 @@
       "ts": 1796308599299,
       "by": "Claude Code",
       "text": "fix the readme it has things like morning install.  this is not how you would sell a product.  Also we want shield.io badges on this too.  it needs a better marketing and instructions"
+    },
+    {
+      "ts": 1796308951286,
+      "by": "Claude Code",
+      "text": "merge it and yes tag it"
     }
   ],
   "edits": [
@@ -207,11 +207,6 @@
   ],
   "commits": [
     {
-      "ts": 1796276582461,
-      "by": "Matt",
-      "text": "vosbek/gizmo: Overnight report, install path fix, Graph screenshot"
-    },
-    {
       "ts": 1796296497515,
       "by": "Matt",
       "text": "vosbek/gizmo: Settings: design and implementation plan"
@@ -305,6 +300,11 @@
       "ts": 1796308743474,
       "by": "Matt",
       "text": "vosbek/gizmo: README as a product page; reference moves into docs/"
+    },
+    {
+      "ts": 1796309183106,
+      "by": "Matt",
+      "text": "vosbek/gizmo: Clippy 1.100: needless match, as_chunks for byte decoding"
     }
   ]
 }
