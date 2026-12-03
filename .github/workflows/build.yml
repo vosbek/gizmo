@@ -31,6 +31,34 @@ jobs:
           .\target\release\cairn.exe help
           .\target\release\cairn.exe --paths
 
+      - name: Memory footprint
+        # Grounds the "lightweight" claim on real Windows: background process, window open, window closed.
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          function MB($b) { [math]::Round($b / 1MB, 1) }
+          function Snap($label) {
+            $d = Get-Process -Id $daemon.Id
+            $w = @(Get-Process cairn -ErrorAction SilentlyContinue | Where-Object Id -ne $daemon.Id)
+            $e = @(Get-Process msedgewebview2 -ErrorAction SilentlyContinue)
+            $win = ($w + $e | Measure-Object WorkingSet64 -Sum).Sum
+            "| $label | $(MB $d.WorkingSet64) | $(MB $d.PrivateMemorySize64) | $($d.Threads.Count) | $(MB $win) |" >> $env:GITHUB_STEP_SUMMARY
+          }
+          "### Memory (MB)" >> $env:GITHUB_STEP_SUMMARY
+          "| state | background working set | background private | threads | window + WebView2 |" >> $env:GITHUB_STEP_SUMMARY
+          "|---|---|---|---|---|" >> $env:GITHUB_STEP_SUMMARY
+          $daemon = Start-Process .\target\release\cairn.exe -ArgumentList '--demo' -PassThru
+          Start-Sleep 20
+          Snap 'background, idle'
+          $window = Start-Process .\target\release\cairn.exe -ArgumentList 'window','--url','http://127.0.0.1:7878' -PassThru
+          Start-Sleep 15
+          Snap 'window open'
+          Stop-Process -Id $window.Id -Force
+          Start-Sleep 5
+          Snap 'window closed'
+          Stop-Process -Id $daemon.Id -Force
+          Get-Content $env:GITHUB_STEP_SUMMARY
+
       - name: Stage
         shell: pwsh
         run: |

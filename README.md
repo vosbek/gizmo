@@ -10,7 +10,7 @@ joins that code to what you've been doing (errors you hit, commits, decisions, a
 hands Claude Code, GitHub Copilot and Codex CLI a ranked, budgeted context pack on every prompt,
 then measures whether the files the agent edited were in it.
 
-One `cairn.exe`. One SQLite file. A tray icon. The UI is built with [Effect UI](https://ui.effect.website).
+One `cairn.exe`. One SQLite file. A tray icon and a native window. The UI is built with [Effect UI](https://ui.effect.website).
 Nothing leaves the machine unless you click an AI action.
 
 ![Today](docs/today.png)
@@ -241,6 +241,21 @@ Run clipboard capture past InfoSec before sharing Cairn beyond yourself.
 
 ## Architecture
 
+### Staying light
+
+Cairn runs all day, so the background process does as little as it can:
+
+- **No web engine in the background.** The tray, hotkeys, capture loop and API are one small
+  process. The UI opens in a native window (Windows' built-in WebView2) that runs as a *separate*
+  process from the same exe. Closing the window ends that process and returns its memory.
+- **Two worker threads.** The async runtime is capped at 2 workers and 4 blocking threads.
+- **No model calls while capturing.** Capture is a title/clipboard poll every 1.5s plus regex
+  extraction. Models run only when you ask for something.
+- **Measured, not claimed.** Every CI run on `windows-latest` starts `cairn.exe --demo`, opens and
+  closes the window, and writes background working set, private bytes, thread count and window
+  memory to the run summary.
+
+
 ```
 ┌──────────────────────────── cairn.exe ─────────────────────────────┐
 │ capture thread (1.5s)            tokio runtime                     │
@@ -249,8 +264,10 @@ Run clipboard capture past InfoSec before sharing Cairn beyond yourself.
 │                │                   ├─ JSON API                     │
 │                ▼                   └─ LLM: Bedrock · local · candle│
 │   SQLite (WAL): events · nodes · edges · FTS5 · embeddings         │
-│ main thread: tray + global hotkeys (Win32 message loop)            │
+│ main thread: tray + global hotkeys (tao event loop)                │
 └────────────────────────────────────────────────────────────────────┘
+  cairn window        the UI: a native window (WebView2 via wry), its own
+                      process, started from the tray or hotkey, gone on close
   cairn mcp           stdio MCP server → localhost API
   cairn commit        post-commit hook → localhost API
   cairn agent-hook    Claude Code / Copilot / Codex hooks → localhost API
@@ -263,7 +280,7 @@ src/
   assist.rs    ask/act/digest/brief/focus      server.rs    API + embedded UI
   mcp.rs       MCP server for Claude Code      gitcap.rs    commit hook
   agent.rs     agent hooks, installers, stats  demo.rs      fictional demo days
-  shell.rs     tray + hotkeys
+  shell.rs     tray, hotkeys, native window
   code/        parse.rs (tree-sitter) · index.rs · join.rs · pack.rs (ranking)
   llm/         bedrock.rs · local.rs · embedded.rs
 web/           the UI source (Effect UI + TypeScript), builds to ui/dist/index.html
@@ -308,6 +325,7 @@ cairn hook install         post-commit hook in the current repo
 cairn hook install-agents  hooks for Claude Code, Codex CLI and Copilot (--project for repo files)
 cairn hook install-claude | install-codex | install-copilot
 cairn mcp                  MCP server over stdio
+cairn window --url <url>   just the window (the tray starts this for you)
 ```
 
 ## Next

@@ -1,17 +1,28 @@
-//! Tray icon + global hotkeys. On Windows this owns the main thread's message loop.
+//! Desktop shell: tray icon, global hotkeys, and a native Cairn window.
+//!
+//! Two processes from one exe:
+//!   cairn.exe          background: tray, hotkeys, capture, index, API. Never starts a
+//!                      browser engine, so it stays small.
+//!   cairn.exe window   the UI: a native window embedding the system web view (WebView2 on
+//!                      Windows, via `wry`). Launched on demand; closing it ends the process,
+//!                      so every byte the web engine used goes back to the OS.
+//! If the web view can't start, Cairn opens Edge in app mode instead.
+//!
 //!   Ctrl+Alt+Space  open Cairn                          (configurable in [hotkeys])
 //!   Ctrl+Alt+K      stash current clipboard as a pinned note
-
-// Only wired up on Windows; still compiled elsewhere so it gets type-checked.
-#![cfg_attr(not(windows), allow(dead_code))]
 
 use anyhow::Result;
 use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use tao::dpi::LogicalSize;
+use tao::event::{Event, StartCause, WindowEvent};
+use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget};
+use tao::window::{Window, WindowBuilder};
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+use tray_icon::{TrayIcon, TrayIconBuilder};
+use wry::{WebContext, WebView, WebViewBuilder};
 
 use crate::assist::Assistant;
 
@@ -23,75 +34,177 @@ pub struct ShellCtx {
     pub rt: tokio::runtime::Handle,
 }
 
-/// Things that must stay alive for the tray/hotkeys to keep working.
-pub struct Shell {
-    _tray: TrayIcon,
-    _hotkeys: GlobalHotKeyManager,
+#[derive(Debug, Clone, Copy)]
+enum Cmd {
+    Open,
+    Stash,
+    TogglePause,
+    Quit,
 }
 
-pub fn install(ctx: ShellCtx) -> Result<Shell> {
+// Field order matters: the web view drops before its context and window.
+struct OpenWindow {
+    _webview: WebView,
+    _context: Box<WebContext>,
+    window: Window,
+}
+
+/// Runs forever on the main thread.
+pub fn run(ctx: ShellCtx, open_now: bool) -> Result<()> {
+    let event_loop = EventLoopBuilder::<Cmd>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
     let ctx = Arc::new(ctx);
 
-    // ---- tray ----
-    let open = MenuItem::new(
-        format!("Open Cairn\t{}", pretty(&ctx.hotkeys.open)),
-        true,
-        None,
-    );
-    let stash = MenuItem::new(
-        format!("Stash clipboard\t{}", pretty(&ctx.hotkeys.stash_clipboard)),
-        true,
-        None,
-    );
-    let pause = CheckMenuItem::new("Pause capture", true, false, None);
-    let quit = MenuItem::new("Quit", true, None);
-    let menu = Menu::new();
-    menu.append_items(&[
-        &open,
-        &stash,
-        &pause,
-        &PredefinedMenuItem::separator(),
-        &quit,
-    ])?;
+    // Hotkeys can register before the loop starts; their callbacks just post commands.
+    let hotkeys = register_hotkeys(&ctx, proxy.clone());
 
-    let tray = TrayIconBuilder::new()
-        .with_menu(Box::new(menu))
-        .with_tooltip("Cairn — capturing")
-        .with_icon(icon()?)
-        .build()?;
+    let mut tray: Option<TrayIcon> = None;
+    let mut window: Option<std::process::Child> = None;
 
-    let (open_id, stash_id, pause_id, quit_id) = (
-        open.id().clone(),
-        stash.id().clone(),
-        pause.id().clone(),
-        quit.id().clone(),
-    );
-    {
-        let ctx = ctx.clone();
-        MenuEvent::set_event_handler(Some(move |e: MenuEvent| {
-            if e.id == open_id {
-                open_ui(&ctx.url);
-            } else if e.id == stash_id {
-                stash_clipboard(&ctx);
-            } else if e.id == pause_id {
+    event_loop.run(move |event, _, control_flow| {
+        let _keep_alive = &hotkeys;
+        *control_flow = ControlFlow::Wait;
+        match event {
+            Event::NewEvents(StartCause::Init) => {
+                // Tray icons must be created once the loop is running.
+                match build_tray(&ctx, proxy.clone()) {
+                    Ok(t) => tray = Some(t),
+                    Err(e) => tracing::warn!("tray unavailable: {e:#}"),
+                }
+                if open_now {
+                    let _ = proxy.send_event(Cmd::Open);
+                }
+            }
+            Event::UserEvent(Cmd::Open) => {
+                // One window at a time: if it's still running, leave it (it raises itself).
+                let alive = window
+                    .as_mut()
+                    .is_some_and(|c| matches!(c.try_wait(), Ok(None)));
+                if !alive {
+                    window = spawn_window(&ctx.url);
+                }
+            }
+            Event::UserEvent(Cmd::Stash) => stash_clipboard(&ctx),
+            Event::UserEvent(Cmd::TogglePause) => {
                 let now = !ctx.paused.load(Ordering::Relaxed);
                 ctx.paused.store(now, Ordering::Relaxed);
-                tracing::info!("capture {}", if now { "paused" } else { "resumed" });
-            } else if e.id == quit_id {
-                std::process::exit(0);
+                if let Some(t) = &tray {
+                    let _ = t.set_tooltip(Some(if now {
+                        "Cairn — paused"
+                    } else {
+                        "Cairn — capturing"
+                    }));
+                }
             }
-        }));
-    }
+            Event::UserEvent(Cmd::Quit) => *control_flow = ControlFlow::Exit,
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => {
+                // Drop the web view and window: the browser engine's memory goes with them.
+                window = None;
+            }
+            _ => {}
+        }
+    })
+}
 
-    // ---- hotkeys ----
-    let hotkeys = GlobalHotKeyManager::new()?;
+/// Start `cairn window` as its own process. Falls back to the browser if that fails.
+fn spawn_window(url: &str) -> Option<std::process::Child> {
+    let exe = std::env::current_exe().ok()?;
+    match std::process::Command::new(exe)
+        .args(["window", "--url", url])
+        .spawn()
+    {
+        Ok(child) => Some(child),
+        Err(e) => {
+            tracing::warn!("couldn't start the window process ({e}); using the browser");
+            open_in_browser(url);
+            None
+        }
+    }
+}
+
+/// `cairn window`: host the UI in a native window until it's closed, then exit.
+pub fn run_window(url: String, data_dir: std::path::PathBuf) -> Result<()> {
+    let event_loop = EventLoopBuilder::<()>::with_user_event().build();
+    let open = match open_window(&event_loop, &url, &data_dir) {
+        Ok(w) => w,
+        Err(e) => {
+            tracing::warn!("native window failed ({e:#}); using the browser");
+            open_in_browser(&url);
+            return Ok(());
+        }
+    };
+    open.window.set_focus();
+    event_loop.run(move |event, _, control_flow| {
+        // The window lives in this closure; the process exits with it when it's closed.
+        let _window = &open;
+        *control_flow = ControlFlow::Wait;
+        if let Event::WindowEvent {
+            event: WindowEvent::CloseRequested,
+            ..
+        } = event
+        {
+            *control_flow = ControlFlow::Exit;
+        }
+    })
+}
+
+/// The browser engine is created here, on demand, and torn down when the window closes.
+fn open_window(
+    target: &EventLoopWindowTarget<()>,
+    url: &str,
+    data_dir: &std::path::Path,
+) -> Result<OpenWindow> {
+    let mut context = Box::new(WebContext::new(Some(data_dir.to_path_buf())));
+    let window = WindowBuilder::new()
+        .with_title("Cairn")
+        .with_inner_size(LogicalSize::new(1280.0, 860.0))
+        .with_min_inner_size(LogicalSize::new(720.0, 520.0))
+        .with_window_icon(Some(tao::window::Icon::from_rgba(icon_rgba(), ICON, ICON)?))
+        .build(target)?;
+    let builder = WebViewBuilder::new_with_web_context(&mut context)
+        .with_url(url)
+        .with_devtools(cfg!(debug_assertions));
+
+    #[cfg(target_os = "linux")]
+    let webview = {
+        use tao::platform::unix::WindowExtUnix;
+        use wry::WebViewBuilderExtUnix;
+        let vbox = window
+            .default_vbox()
+            .ok_or_else(|| anyhow::anyhow!("no gtk container"))?;
+        builder.build_gtk(vbox)?
+    };
+    #[cfg(not(target_os = "linux"))]
+    let webview = builder.build(&window)?;
+
+    Ok(OpenWindow {
+        _webview: webview,
+        _context: context,
+        window,
+    })
+}
+
+fn register_hotkeys(
+    ctx: &Arc<ShellCtx>,
+    proxy: EventLoopProxy<Cmd>,
+) -> Option<GlobalHotKeyManager> {
+    let manager = match GlobalHotKeyManager::new() {
+        Ok(m) => m,
+        Err(e) => {
+            tracing::warn!("global hotkeys unavailable: {e}");
+            return None;
+        }
+    };
     // A hotkey another app already owns fails to register; Cairn keeps running without it.
     let register = |spec: &str| -> Option<u32> {
         if spec.trim().is_empty() {
             return None;
         }
         match spec.parse::<HotKey>() {
-            Ok(hk) => match hotkeys.register(hk) {
+            Ok(hk) => match manager.register(hk) {
                 Ok(()) => Some(hk.id()),
                 Err(e) => {
                     tracing::warn!("hotkey {spec} unavailable: {e}");
@@ -113,53 +226,71 @@ pub fn install(ctx: ShellCtx) -> Result<Shell> {
             return;
         }
         if Some(e.id) == open_hk {
-            open_ui(&ctx.url);
+            let _ = proxy.send_event(Cmd::Open);
         } else if Some(e.id) == stash_hk {
-            stash_clipboard(&ctx);
+            let _ = proxy.send_event(Cmd::Stash);
         }
     }));
-
-    Ok(Shell {
-        _tray: tray,
-        _hotkeys: hotkeys,
-    })
+    Some(manager)
 }
 
-/// "ctrl+alt+KeyK" -> "Ctrl+Alt+K" for menus.
-fn pretty(spec: &str) -> String {
-    spec.split('+')
-        .map(|t| {
-            let t = t.trim();
-            let t = t
-                .strip_prefix("Key")
-                .or_else(|| t.strip_prefix("Digit"))
-                .unwrap_or(t);
-            let mut c = t.chars();
-            c.next()
-                .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
-                .unwrap_or_default()
-        })
-        .collect::<Vec<_>>()
-        .join("+")
+fn build_tray(ctx: &Arc<ShellCtx>, proxy: EventLoopProxy<Cmd>) -> Result<TrayIcon> {
+    let open = MenuItem::new(
+        format!("Open Cairn\t{}", pretty(&ctx.hotkeys.open)),
+        true,
+        None,
+    );
+    let stash = MenuItem::new(
+        format!("Stash clipboard\t{}", pretty(&ctx.hotkeys.stash_clipboard)),
+        true,
+        None,
+    );
+    let pause = CheckMenuItem::new(
+        "Pause capture",
+        true,
+        ctx.paused.load(Ordering::Relaxed),
+        None,
+    );
+    let quit = MenuItem::new("Quit", true, None);
+    let menu = Menu::new();
+    menu.append_items(&[
+        &open,
+        &stash,
+        &pause,
+        &PredefinedMenuItem::separator(),
+        &quit,
+    ])?;
+
+    let ids = (
+        open.id().clone(),
+        stash.id().clone(),
+        pause.id().clone(),
+        quit.id().clone(),
+    );
+    MenuEvent::set_event_handler(Some(Arc::new(move |e: MenuEvent| {
+        let cmd = if e.id == ids.0 {
+            Cmd::Open
+        } else if e.id == ids.1 {
+            Cmd::Stash
+        } else if e.id == ids.2 {
+            Cmd::TogglePause
+        } else if e.id == ids.3 {
+            Cmd::Quit
+        } else {
+            return;
+        };
+        let _ = proxy.send_event(cmd);
+    })));
+
+    Ok(TrayIconBuilder::new()
+        .with_menu(Box::new(menu))
+        .with_tooltip("Cairn — capturing")
+        .with_icon(tray_icon::Icon::from_rgba(icon_rgba(), ICON, ICON)?)
+        .build()?)
 }
 
-/// Pump Win32 messages forever (tray + hotkey callbacks are dispatched from here).
-#[cfg(windows)]
-pub fn run_message_loop() {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        DispatchMessageW, GetMessageW, TranslateMessage, MSG,
-    };
-    unsafe {
-        let mut msg: MSG = std::mem::zeroed();
-        while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-    }
-}
-
-/// Edge in `--app` mode gives a chromeless desktop window with no extra runtime to ship.
-pub fn open_ui(url: &str) {
+/// Fallback when the native window can't start: Edge app mode, then the default browser.
+pub fn open_in_browser(url: &str) {
     #[cfg(windows)]
     {
         let ok = std::process::Command::new("cmd")
@@ -189,26 +320,45 @@ fn stash_clipboard(ctx: &Arc<ShellCtx>) {
     }
 }
 
+/// "ctrl+alt+KeyK" -> "Ctrl+Alt+K" for menus.
+fn pretty(spec: &str) -> String {
+    spec.split('+')
+        .map(|t| {
+            let t = t.trim();
+            let t = t
+                .strip_prefix("Key")
+                .or_else(|| t.strip_prefix("Digit"))
+                .unwrap_or(t);
+            let mut c = t.chars();
+            c.next()
+                .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+                .unwrap_or_default()
+        })
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
+const ICON: u32 = 32;
+
 /// 32x32 icon drawn in code: three stacked stones (a cairn) in blue on transparent.
-fn icon() -> Result<Icon> {
-    const N: u32 = 32;
-    let mut rgba = vec![0u8; (N * N * 4) as usize];
+fn icon_rgba() -> Vec<u8> {
+    let mut rgba = vec![0u8; (ICON * ICON * 4) as usize];
     let stones = [
         (16.0, 25.0, 12.0, 5.0),
         (16.0, 16.0, 9.0, 4.2),
         (16.0, 8.5, 6.0, 3.6),
     ];
-    for y in 0..N {
-        for x in 0..N {
+    for y in 0..ICON {
+        for x in 0..ICON {
             let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
             if stones
                 .iter()
                 .any(|&(cx, cy, rx, ry)| ((fx - cx) / rx).powi(2) + ((fy - cy) / ry).powi(2) <= 1.0)
             {
-                let i = ((y * N + x) * 4) as usize;
+                let i = ((y * ICON + x) * 4) as usize;
                 rgba[i..i + 4].copy_from_slice(&[0x1C, 0x57, 0xA5, 0xFF]);
             }
         }
     }
-    Ok(Icon::from_rgba(rgba, N, N)?)
+    rgba
 }

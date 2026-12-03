@@ -7,8 +7,8 @@ license = "MIT"
 
 [features]
 default = ["tray"]
-# System tray + global hotkeys (Windows message loop). Off for headless dev on Mac/Linux.
-tray = ["dep:tray-icon", "dep:global-hotkey"]
+# Tray, global hotkeys and the native window (WebView2 via wry). Off for headless dev.
+tray = ["dep:tray-icon", "dep:global-hotkey", "dep:tao", "dep:wry"]
 # Host a small GGUF model in-process with candle (pure Rust). CPU by default.
 embedded = ["dep:candle-core", "dep:candle-transformers", "dep:tokenizers"]
 
@@ -53,8 +53,10 @@ aws-smithy-types = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 
 # Optional: tray + hotkeys
-tray-icon = { version = "0.21", optional = true }
-global-hotkey = { version = "0.7", optional = true }
+tray-icon = { version = "0.27", optional = true }
+global-hotkey = { version = "0.10", optional = true }
+tao = { version = "0.38", optional = true }
+wry = { version = "0.58", optional = true }
 
 # Optional: embedded model
 candle-core = { version = "0.9", optional = true }
@@ -65,7 +67,6 @@ tokenizers = { version = "0.22", optional = true, default-features = false, feat
 windows-sys = { version = "0.59", features = [
   "Win32_Foundation",
   "Win32_UI_Input_KeyboardAndMouse",
-  "Win32_UI_WindowsAndMessaging",
   "Win32_System_SystemInformation",
   "Win32_System_Console",
 ] }

@@ -54,7 +54,10 @@ fn main() -> Result<()> {
     match args.get(1).map(String::as_str) {
         Some("mcp") | Some("commit") | Some("agent-hook") | Some("index") => {
             let port = config::Config::load_or_create(&paths.config_file)?.port;
-            let rt = tokio::runtime::Runtime::new()?;
+            // Short-lived helper processes (hooks, MCP, commit): one thread is plenty.
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
             return match args[1].as_str() {
                 "mcp" => rt.block_on(mcp::serve(port)),
                 "commit" => rt.block_on(gitcap::send_head(port)),
@@ -80,6 +83,15 @@ fn main() -> Result<()> {
                     Ok(())
                 }
             };
+        }
+        #[cfg(feature = "tray")]
+        Some("window") => {
+            let url = args
+                .iter()
+                .position(|a| a == "--url")
+                .and_then(|i| args.get(i + 1).cloned())
+                .unwrap_or_else(|| "http://127.0.0.1:7878".into());
+            return shell::run_window(url, paths.db_file.with_file_name("webview"));
         }
         Some("hook") => {
             let project = args.iter().any(|a| a == "--project");
@@ -143,7 +155,13 @@ fn main() -> Result<()> {
         .spawn();
     }
 
-    let rt = tokio::runtime::Runtime::new()?;
+    // Two workers is enough for a local UI and agent hooks; the default (one per core) isn't needed.
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .max_blocking_threads(4)
+        .thread_name("cairn-rt")
+        .enable_all()
+        .build()?;
     let llm: Arc<dyn llm::Llm> = match rt.block_on(llm::build(&cfg.llm)) {
         Ok(l) => l,
         Err(e) => {
@@ -190,14 +208,14 @@ fn main() -> Result<()> {
 
     let open_now = args.iter().any(|a| a == "--open");
 
-    #[cfg(all(windows, feature = "tray"))]
+    #[cfg(feature = "tray")]
     return run_tray(&rt, url, cfg.hotkeys.clone(), paused, assistant, open_now);
 
-    #[cfg(not(all(windows, feature = "tray")))]
+    #[cfg(not(feature = "tray"))]
     return run_headless(&rt, &url, open_now);
 }
 
-#[cfg(all(windows, feature = "tray"))]
+#[cfg(feature = "tray")]
 fn run_tray(
     rt: &tokio::runtime::Runtime,
     url: String,
@@ -206,21 +224,19 @@ fn run_tray(
     assistant: Arc<assist::Assistant>,
     open_now: bool,
 ) -> Result<()> {
-    let _shell = shell::install(shell::ShellCtx {
-        url: url.clone(),
-        hotkeys,
-        paused,
-        assistant,
-        rt: rt.handle().clone(),
-    })?;
-    if open_now {
-        shell::open_ui(&url);
-    }
-    shell::run_message_loop();
-    Ok(())
+    shell::run(
+        shell::ShellCtx {
+            url,
+            hotkeys,
+            paused,
+            assistant,
+            rt: rt.handle().clone(),
+        },
+        open_now,
+    )
 }
 
-#[cfg(not(all(windows, feature = "tray")))]
+#[cfg(not(feature = "tray"))]
 fn run_headless(rt: &tokio::runtime::Runtime, url: &str, open_now: bool) -> Result<()> {
     if open_now {
         let _ = webbrowser::open(url);

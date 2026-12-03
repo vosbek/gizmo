@@ -4,8 +4,13 @@ Rust backend (`src/`) + Effect UI frontend (`web/`) embedded into one Windows ex
 
 ## Rust
 - `cargo test` must pass. `cargo clippy --features embedded` must be warning-free.
-- Windows-only code is behind `cfg(windows)` (idle timer, Win32 message loop, Edge launch, autostart).
+- Windows-only code is behind `cfg(windows)` (idle timer, console attach, Edge fallback, autostart).
   It can't be checked on Linux/macOS; the GitHub Actions `windows` job is the check.
+- Two processes, one exe. The background process (tray, hotkeys, capture, API) must never load a web
+  engine. The window is `cairn window --url ...` (tao + wry/WebView2), a separate process that exits
+  on close so its memory goes back to the OS. Keep it that way.
+- The background runtime is capped at 2 workers and 4 blocking threads. CLI subcommands use a
+  current-thread runtime. Don't raise these without a measured reason (CI prints a memory table).
 - Never call a model on capture paths. Models are called only from explicit user actions.
 - Everything stored passes through `Redactor` first.
 
