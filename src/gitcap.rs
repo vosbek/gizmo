@@ -34,7 +34,7 @@ pub async fn send_head(port: u16) -> Result<()> {
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or(top.clone())
     });
-    let sha = git(&["rev-parse", "--short", "HEAD"])?;
+    let sha = git(&["rev-parse", "HEAD"])?;
     let branch = git(&["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_default();
     let subject = git(&["log", "-1", "--pretty=%s"])?;
     let body = git(&["log", "-1", "--pretty=%b"]).unwrap_or_default();

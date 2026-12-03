@@ -331,7 +331,6 @@ pub fn seed(store: &Store) -> Result<()> {
 }
 
 fn play(store: &Store, day: i64, spans: &[Span], until: i64) -> Result<()> {
-    let mut prev: Vec<i64> = Vec::new();
     for sp in spans {
         let ts = day + (sp.at.0 * 60 + sp.at.1) * 60_000;
         if ts > until {
@@ -342,8 +341,6 @@ fn play(store: &Store, day: i64, spans: &[Span], until: i64) -> Result<()> {
         let id = store.insert_event_at(ts, "focus", &app, sp.title, "", dur)?;
         let ids = store.link_event(id, &extract::from_window(sp.process, sp.title), 0.0)?;
         store.add_node_weight(&ids, dur as f64 / 60_000.0)?;
-        store.link_sequence(&prev, &ids)?;
-        prev = ids;
     }
     Ok(())
 }

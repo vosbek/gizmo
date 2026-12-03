@@ -51,8 +51,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/status", get(status))
         .route("/api/pause", post(pause))
         .route("/api/timeline", get(timeline))
-        .route("/api/graph", get(graph))
-        .route("/api/node/{id}", get(node))
+        .route("/api/top", get(top))
         .route("/api/search", get(search))
         .route("/api/note", post(note))
         .route("/api/ask", post(ask))
@@ -155,17 +154,14 @@ async fn timeline(State(s): State<AppState>, Query(w): Query<Window>) -> ApiResu
     Ok(Json(json!({ "events": events, "apps": apps })))
 }
 
-async fn graph(State(s): State<AppState>, Query(w): Query<Window>) -> ApiResult {
-    let g = s
+/// The most-touched things in the last `hours` (default 24).
+async fn top(State(s): State<AppState>, Query(w): Query<Window>) -> ApiResult {
+    let now = store::now_ms();
+    let nodes = s
         .store
-        .graph(since(&w, 24), w.limit.unwrap_or(80))
+        .top_nodes_between(since(&w, 24), now + 1, w.limit.unwrap_or(30).min(200))
         .map_err(err)?;
-    Ok(Json(json!(g)))
-}
-
-async fn node(State(s): State<AppState>, Path(id): Path<i64>) -> ApiResult {
-    let (neighbors, events) = s.store.node_context(id, 25).map_err(err)?;
-    Ok(Json(json!({ "neighbors": neighbors, "events": events })))
+    Ok(Json(json!(nodes)))
 }
 
 #[derive(Deserialize)]

@@ -117,9 +117,6 @@ impl Capturer {
                             }
                             match self.open_focus(&process, &title, poll) {
                                 Ok(nf) => {
-                                    if let Some(p) = prev {
-                                        let _ = self.store.link_sequence(&p.node_ids, &nf.node_ids);
-                                    }
                                     if let (Some(tx), Some(hwnd)) =
                                         (&ocr_jobs, ocr::foreground_hwnd())
                                     {
@@ -129,7 +126,6 @@ impl Capturer {
                                             key: format!("{}|{}", nf.process, nf.title),
                                             app: nf.process.clone(),
                                             title: nf.title.clone(),
-                                            node_ids: nf.node_ids.clone(),
                                             hwnd,
                                         });
                                     }
@@ -220,12 +216,11 @@ impl Capturer {
             .insert_event("clipboard", &app, &title, &text, 0)?;
         let mut ents = extract::from_text(&text);
         ents.extend(crate::assist::code_symbols(&self.store, &text));
-        let ids = self.store.link_event(id, &ents, 0.5)?;
+        self.store.link_event(id, &ents, 0.5)?;
         let _ = crate::threads::assign(&self.store, id, true);
         // Tie the snippet to whatever you were working in when you copied it.
         if let Some(f) = focus {
             self.store.attach_nodes(id, &f.node_ids)?;
-            self.store.link_nodes(&f.node_ids, &ids, "mentions", 0.5)?;
         }
         Ok(())
     }
@@ -298,7 +293,6 @@ struct OcrJob {
     key: String,
     app: String,
     title: String,
-    node_ids: Vec<i64>,
     hwnd: isize,
 }
 
@@ -354,9 +348,7 @@ impl OcrWorker {
         }
         let mut ents = extract::from_screen(&text);
         ents.extend(crate::assist::code_symbols(&self.store, &text));
-        if let Ok(ids) = self.store.link_event(job.event_id, &ents, 0.25) {
-            let _ = self.store.link_nodes(&job.node_ids, &ids, "mentions", 0.25);
-        }
+        let _ = self.store.link_event(job.event_id, &ents, 0.25);
         // Screen text can join this window to a thread, never start one (a Jira board isn't a workstream).
         let _ = crate::threads::assign(&self.store, job.event_id, false);
     }

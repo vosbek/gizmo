@@ -127,7 +127,7 @@ async fn call(client: &Client, name: &str, args: &Value) -> Result<String> {
                 .clamp(0.25, 24.0 * 14.0)
                 .ceil() as i64;
             let g = client
-                .get(&format!("/api/graph?hours={hours}&limit=30"))
+                .get(&format!("/api/top?hours={hours}&limit=30"))
                 .await?;
             let t = client
                 .get(&format!("/api/timeline?hours={hours}&limit=400"))
@@ -146,13 +146,7 @@ async fn call(client: &Client, name: &str, args: &Value) -> Result<String> {
                     .unwrap_or_default()
             );
             let _ = writeln!(s, "## Most-touched");
-            for n in g["nodes"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|n| n["kind"] != "app")
-                .take(20)
-            {
+            for n in g.as_array().into_iter().flatten().take(20) {
                 let _ = writeln!(
                     s,
                     "- {}: {}",

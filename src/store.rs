@@ -1,4 +1,4 @@
-//! Local SQLite store: raw events (timeline), a property graph (nodes/edges),
+//! Local SQLite store: raw events (timeline), the things they mention (nodes, event_nodes),
 //! FTS5 full-text search, and optional embeddings. Single file, no server.
 
 use anyhow::Result;
@@ -35,20 +35,6 @@ pub struct Node {
     pub label: String,
     pub weight: f64,
     pub last_seen: i64,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct Edge {
-    pub src: i64,
-    pub dst: i64,
-    pub rel: String,
-    pub weight: f64,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct Graph {
-    pub nodes: Vec<Node>,
-    pub edges: Vec<Edge>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -89,22 +75,13 @@ END;
 
 CREATE TABLE IF NOT EXISTS nodes (
   id         INTEGER PRIMARY KEY,
-  kind       TEXT NOT NULL,              -- app | repo | file | ticket | domain | url | pr | topic | person | error
+  kind       TEXT NOT NULL,              -- repo | file | ticket | pr | page | error | ... (see graph.rs)
   key        TEXT NOT NULL,              -- normalized identity within kind
   label      TEXT NOT NULL,
   weight     REAL NOT NULL DEFAULT 0,    -- accumulated attention (minutes) + mentions
   first_seen INTEGER NOT NULL,
   last_seen  INTEGER NOT NULL,
   UNIQUE(kind, key)
-);
-
-CREATE TABLE IF NOT EXISTS edges (
-  src       INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
-  dst       INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
-  rel       TEXT NOT NULL,               -- co_occurs | used_in | followed_by | mentions
-  weight    REAL NOT NULL DEFAULT 0,
-  last_seen INTEGER NOT NULL,
-  PRIMARY KEY (src, dst, rel)
 );
 
 CREATE TABLE IF NOT EXISTS event_nodes (
@@ -127,7 +104,15 @@ fn init_schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(crate::agent::SCHEMA)?;
     conn.execute_batch(crate::threads::SCHEMA)?;
     crate::threads::migrate(conn)?;
+    migrate(conn)?;
     conn.execute_batch(crate::setup::SCHEMA)?;
+    Ok(())
+}
+
+/// Changes to tables that already shipped. Runs after every SCHEMA; idempotent.
+pub fn migrate(c: &Connection) -> Result<()> {
+    // Relations are queries over the fact tables now (graph.rs); pairwise edges are gone.
+    c.execute_batch("DROP TABLE IF EXISTS edges")?;
     Ok(())
 }
 
@@ -296,7 +281,7 @@ impl Store {
         self.with_conn(|c| {
             c.execute_batch(
                 "BEGIN;
-                 DELETE FROM events; DELETE FROM nodes; DELETE FROM edges;
+                 DELETE FROM events; DELETE FROM nodes;
                  DELETE FROM threads; DELETE FROM context_packs;
                  DELETE FROM agent_edits; DELETE FROM agent_sessions;
                  COMMIT;",
@@ -333,8 +318,8 @@ impl Store {
         Ok(())
     }
 
-    /// Attach entities to an event and wire the graph:
-    /// every pair of entities in one event gets a `co_occurs` edge.
+    /// Attach entities to an event: one node per entity, one `event_nodes` row per link.
+    /// Relations between things are derived from these rows on request (graph.rs).
     pub fn link_event(&self, event_id: i64, entities: &[Entity], weight: f64) -> Result<Vec<i64>> {
         let mut c = self.conn.lock().unwrap();
         let tx = c.transaction()?;
@@ -347,40 +332,8 @@ impl Store {
             )?;
             ids.push(id);
         }
-        let now = now_ms();
-        for i in 0..ids.len() {
-            for j in (i + 1)..ids.len() {
-                let (a, b) = if ids[i] < ids[j] {
-                    (ids[i], ids[j])
-                } else {
-                    (ids[j], ids[i])
-                };
-                if a == b {
-                    continue;
-                }
-                bump_edge(&tx, a, b, "co_occurs", weight.max(0.1), now)?;
-            }
-        }
         tx.commit()?;
         Ok(ids)
-    }
-
-    /// Directed "you went from A to B" edges between consecutive focus contexts.
-    pub fn link_sequence(&self, from: &[i64], to: &[i64]) -> Result<()> {
-        self.link_nodes(from, to, "followed_by", 0.2)
-    }
-
-    pub fn link_nodes(&self, from: &[i64], to: &[i64], rel: &str, weight: f64) -> Result<()> {
-        let c = self.conn.lock().unwrap();
-        let now = now_ms();
-        for &a in from {
-            for &b in to {
-                if a != b {
-                    bump_edge(&c, a, b, rel, weight, now)?;
-                }
-            }
-        }
-        Ok(())
     }
 
     pub fn attach_nodes(&self, event_id: i64, node_ids: &[i64]) -> Result<()> {
@@ -550,74 +503,6 @@ impl Store {
         )?)
     }
 
-    /// Top-weighted nodes touched since `since_ms`, plus edges among them.
-    pub fn graph(&self, since_ms: i64, max_nodes: usize) -> Result<Graph> {
-        let c = self.conn.lock().unwrap();
-        let mut st = c.prepare(
-            "SELECT id, kind, key, label, weight, last_seen FROM nodes
-             WHERE last_seen >= ?1 ORDER BY weight DESC LIMIT ?2",
-        )?;
-        let nodes: Vec<Node> = st
-            .query_map(params![since_ms, max_nodes as i64], |r| {
-                Ok(Node {
-                    id: r.get(0)?,
-                    kind: r.get(1)?,
-                    key: r.get(2)?,
-                    label: r.get(3)?,
-                    weight: r.get(4)?,
-                    last_seen: r.get(5)?,
-                })
-            })?
-            .collect::<Result<_, _>>()?;
-        let ids: std::collections::HashSet<i64> = nodes.iter().map(|n| n.id).collect();
-        let mut st = c.prepare("SELECT src, dst, rel, weight FROM edges WHERE last_seen >= ?1")?;
-        let edges: Vec<Edge> = st
-            .query_map(params![since_ms], |r| {
-                Ok(Edge {
-                    src: r.get(0)?,
-                    dst: r.get(1)?,
-                    rel: r.get(2)?,
-                    weight: r.get(3)?,
-                })
-            })?
-            .filter_map(|e| e.ok())
-            .filter(|e| ids.contains(&e.src) && ids.contains(&e.dst))
-            .collect();
-        Ok(Graph { nodes, edges })
-    }
-
-    /// Neighbors of a node with the strongest connections, and recent events that mention it.
-    pub fn node_context(&self, node_id: i64, limit: usize) -> Result<(Vec<Node>, Vec<Event>)> {
-        let c = self.conn.lock().unwrap();
-        let mut st = c.prepare(
-            "SELECT n.id, n.kind, n.key, n.label, n.weight, n.last_seen, SUM(e.weight) AS w
-             FROM edges e JOIN nodes n ON n.id = CASE WHEN e.src = ?1 THEN e.dst ELSE e.src END
-             WHERE e.src = ?1 OR e.dst = ?1
-             GROUP BY n.id ORDER BY w DESC LIMIT ?2",
-        )?;
-        let neighbors = st
-            .query_map(params![node_id, limit as i64], |r| {
-                Ok(Node {
-                    id: r.get(0)?,
-                    kind: r.get(1)?,
-                    key: r.get(2)?,
-                    label: r.get(3)?,
-                    weight: r.get(4)?,
-                    last_seen: r.get(5)?,
-                })
-            })?
-            .collect::<Result<_, _>>()?;
-        let mut st = c.prepare(
-            "SELECT e.id, e.ts, e.kind, e.app, e.title, e.text, e.duration_ms, e.pinned
-             FROM event_nodes en JOIN events e ON e.id = en.event_id
-             WHERE en.node_id = ?1 ORDER BY e.ts DESC LIMIT ?2",
-        )?;
-        let events = st
-            .query_map(params![node_id, limit as i64], row_to_event)?
-            .collect::<Result<_, _>>()?;
-        Ok((neighbors, events))
-    }
-
     pub fn find_nodes(&self, query: &str, limit: usize) -> Result<Vec<Node>> {
         let c = self.conn.lock().unwrap();
         let like = format!("%{}%", query.to_lowercase());
@@ -688,15 +573,6 @@ fn upsert_node_tx(c: &Connection, e: &Entity, weight: f64) -> Result<i64> {
     Ok(id)
 }
 
-fn bump_edge(c: &Connection, a: i64, b: i64, rel: &str, w: f64, now: i64) -> Result<()> {
-    c.execute(
-        "INSERT INTO edges(src, dst, rel, weight, last_seen) VALUES (?1, ?2, ?3, ?4, ?5)
-         ON CONFLICT(src, dst, rel) DO UPDATE SET weight = weight + excluded.weight, last_seen = excluded.last_seen",
-        params![a, b, rel, w, now],
-    )?;
-    Ok(())
-}
-
 fn row_to_event(r: &rusqlite::Row<'_>) -> rusqlite::Result<Event> {
     Ok(Event {
         id: r.get(0)?,
@@ -749,32 +625,60 @@ mod tests {
     }
 
     #[test]
-    fn graph_roundtrip() {
+    fn linking_many_entities_is_linear() {
         let s = Store::open_in_memory().unwrap();
-        let ev = s
-            .insert_event(
-                "focus",
-                "code.exe",
-                "main.rs - gizmo - Visual Studio Code",
-                "",
-                0,
-            )
+        let id = s
+            .insert_event_at(1_000, "commit", "git", "c", "", 0)
             .unwrap();
-        let ents = vec![
-            Entity::new("repo", "gizmo"),
-            Entity::new("file", "main.rs"),
-            Entity::new("app", "code.exe"),
-        ];
-        let ids = s.link_event(ev, &ents, 1.0).unwrap();
-        assert_eq!(ids.len(), 3);
-        let g = s.graph(0, 50).unwrap();
-        assert_eq!(g.nodes.len(), 3);
-        assert_eq!(g.edges.len(), 3); // 3 choose 2
-        let hits = s.search("gizmo", 10).unwrap();
-        assert_eq!(hits.len(), 1);
-        let (nb, evs) = s.node_context(ids[0], 10).unwrap();
-        assert_eq!(nb.len(), 2);
-        assert_eq!(evs.len(), 1);
+        let ents: Vec<_> = (0..60)
+            .map(|i| Entity::new("file", &format!("f{i}.rs")))
+            .collect();
+        s.link_event(id, &ents, 1.0).unwrap();
+        let (en, tables): (i64, i64) = s
+            .with_conn(|c| {
+                Ok((
+                    c.query_row("SELECT COUNT(*) FROM event_nodes", [], |r| r.get(0))?,
+                    c.query_row(
+                        "SELECT COUNT(*) FROM sqlite_master WHERE name = 'edges'",
+                        [],
+                        |r| r.get(0),
+                    )?,
+                ))
+            })
+            .unwrap();
+        assert_eq!((en, tables), (60, 0));
+    }
+
+    #[test]
+    fn top_nodes_respect_the_window() {
+        let s = Store::open_in_memory().unwrap();
+        let old = s.insert_event_at(1_000, "note", "", "old", "", 0).unwrap();
+        s.link_event(old, &[Entity::new("ticket", "OLD-1")], 1.0)
+            .unwrap();
+        let new = s.insert_event_at(9_000, "note", "", "new", "", 0).unwrap();
+        s.link_event(new, &[Entity::new("ticket", "NEW-2")], 1.0)
+            .unwrap();
+        let top = s.top_nodes_between(5_000, 10_000, 10).unwrap();
+        let keys: Vec<&str> = top.iter().map(|n| n.key.as_str()).collect();
+        assert_eq!(keys, ["new-2"]);
+    }
+
+    #[test]
+    fn migrate_drops_an_old_edges_table() {
+        let s = Store::open_in_memory().unwrap();
+        s.with_conn(|c| {
+            c.execute_batch("CREATE TABLE edges (src INTEGER, dst INTEGER, rel TEXT)")?;
+            migrate(c)?;
+            migrate(c)?;
+            let n: i64 = c.query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name = 'edges'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(n, 0);
+            Ok(())
+        })
+        .unwrap();
     }
 
     #[test]

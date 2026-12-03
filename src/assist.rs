@@ -254,9 +254,10 @@ impl Assistant {
         for e in &sources {
             let _ = writeln!(ctx, "{}", render_event(e, 1500));
         }
-        let graph = self.store.graph(store::start_of_today_ms(), 20)?;
-        let focus: Vec<String> = graph
-            .nodes
+        let top = self
+            .store
+            .top_nodes_between(store::start_of_today_ms(), store::now_ms(), 20)?;
+        let focus: Vec<String> = top
             .iter()
             .map(|n| format!("{}:{}", n.kind, n.label))
             .collect();
