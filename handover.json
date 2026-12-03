@@ -3,15 +3,10 @@
   "repo": "gizmo",
   "branch": "claude-ocr-hardening",
   "author": "Matt",
-  "updated": 1796308075652,
+  "updated": 1796308534018,
   "thread": "gizmo · claude-ocr-hardening",
   "workstream": "",
   "prompts": [
-    {
-      "ts": 1796272955730,
-      "by": "Claude Code",
-      "text": "i think so? this seems fine.  we want to capture more context than just code.  people will be working in teams, and email, and documents and figma and all kinds of files.  but code is one of them we want to get an ontology for.  everything else aliggns well"
-    },
     {
       "ts": 1796273165404,
       "by": "Claude Code",
@@ -81,6 +76,11 @@
       "ts": 1796307995752,
       "by": "Claude Code",
       "text": "so are we in a good state? is this pushed remotely? everything updated?"
+    },
+    {
+      "ts": 1796308325146,
+      "by": "Claude Code",
+      "text": "can we make sure the readme is up to date with images from coded on how this works and runs and value prop? diagrams?"
     }
   ],
   "edits": [
@@ -207,11 +207,6 @@
   ],
   "commits": [
     {
-      "ts": 1796275623333,
-      "by": "Matt",
-      "text": "vosbek/gizmo: Related lookup: a partial name matches a symbol by its own name; Morning install from dist\\gizmo.exe"
-    },
-    {
       "ts": 1796276395234,
       "by": "Matt",
       "text": "vosbek/gizmo: Review fixes: callers survive the relation cap; migration keeps unread conversations; Outlook folders and message windows"
@@ -305,6 +300,11 @@
       "ts": 1796308075652,
       "by": "Matt",
       "text": "vosbek/gizmo: Redactor test: build the fake Slack token at runtime so secret scanners skip it"
+    },
+    {
+      "ts": 1796308534018,
+      "by": "Matt",
+      "text": "vosbek/gizmo: README: why Gizmo, how it runs, and diagrams"
     }
   ]
 }
