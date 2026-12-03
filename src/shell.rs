@@ -55,6 +55,13 @@ pub fn run(ctx: ShellCtx, open_now: bool) -> Result<()> {
     let proxy = event_loop.create_proxy();
     let ctx = Arc::new(ctx);
 
+    // Restart (Settings) quits through the loop, so the tray icon is removed on the way out.
+    {
+        let proxy = proxy.clone();
+        let _ = crate::server::QUIT.set(Box::new(move || {
+            let _ = proxy.send_event(Cmd::Quit);
+        }));
+    }
     // Hotkeys can register before the loop starts; their callbacks just post commands.
     let hotkeys = register_hotkeys(&ctx, proxy.clone());
 

@@ -8,7 +8,6 @@ pub const ANTHROPIC_KEY: &str = "Gizmo/anthropic-api-key";
 
 /// A secret for display: a known prefix and the last four characters, e.g. `sk-ant-…a1b2`.
 /// Short values show nothing but the ellipsis.
-#[allow(dead_code)] // called by the Settings API (next task)
 pub fn mask(v: &str) -> String {
     const PREFIX: &str = "sk-ant-";
     let v = v.trim();
@@ -31,13 +30,11 @@ pub fn get(name: &str) -> Option<String> {
 }
 
 /// Store `value` under `name`, replacing any existing value.
-#[allow(dead_code)] // called by the Settings API (next task)
 pub fn set(name: &str, value: &str) -> Result<()> {
     imp::set(name, value)
 }
 
 /// Remove the secret stored under `name`. Removing one that isn't there is not an error.
-#[allow(dead_code)] // called by the Settings API (next task)
 pub fn delete(name: &str) -> Result<()> {
     imp::delete(name)
 }
@@ -62,9 +59,19 @@ mod imp {
         // to a buffer owned by the system that we copy from and then release with CredFree.
         unsafe {
             if CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut cred) == 0 || cred.is_null() {
+                let code = GetLastError();
+                if code != ERROR_NOT_FOUND {
+                    // The code only: never the value.
+                    tracing::debug!("Credential Manager couldn't read {name} (error {code})");
+                }
                 return None;
             }
             let c = &*cred;
+            if !c.CredentialBlobSize.is_multiple_of(2) {
+                // Not UTF-16 text: something else wrote this credential.
+                CredFree(cred as *const _);
+                return None;
+            }
             let bytes = if c.CredentialBlob.is_null() {
                 &[][..]
             } else {

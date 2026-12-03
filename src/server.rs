@@ -6,15 +6,16 @@ use axum::{
     http::{header, StatusCode},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
     Json, Router,
 };
 use serde::Deserialize;
 use serde_json::json;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::assist::{Action, Assistant};
+use crate::config::{Config, Policy};
 use crate::store::{self, Store};
 
 #[derive(Clone)]
@@ -27,7 +28,15 @@ pub struct AppState {
     pub index_kick: Arc<AtomicBool>,
     pub prompt_budget: usize,
     pub info: Arc<Info>,
+    /// The config as saved (policy applied); Settings reads and replaces it.
+    pub config: Arc<Mutex<Config>>,
+    /// The config this process started with: restart fields apply only after a restart.
+    pub started: Arc<Config>,
 }
+
+/// How the background process quits cleanly (the tray loop sets it, so the tray icon goes away).
+/// Without it, `/api/restart` ends the process directly.
+pub static QUIT: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
 
 /// What Help shows about this install: version, where things are, what policy allows.
 #[derive(Debug, serde::Serialize)]
@@ -86,6 +95,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/setup", get(setup_status))
         .route("/api/setup/install", post(setup_install))
         .route("/api/setup/remove", post(setup_remove))
+        .route("/api/settings", get(get_settings).put(put_settings))
+        .route("/api/llm/key", put(put_key))
+        .route("/api/llm/test", post(test_model))
+        .route("/api/restart", post(restart))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             only_localhost,
@@ -669,7 +682,8 @@ struct HandoverReq {
 }
 /// What the pre-push hook publishes for this branch (null when there's nothing to share).
 async fn team_handover(State(s): State<AppState>, Json(r): Json<HandoverReq>) -> ApiResult {
-    if !s.info.team_share {
+    // Saved settings (validated against the policy), so turning sharing off applies at once.
+    if !current(&s).team.share {
         return Ok(Json(serde_json::Value::Null)); // sharing is off ([team] share, or the admin's policy)
     }
     let h = crate::team::build(&s.store, &r.repo, &r.branch, &r.author).map_err(err)?;
@@ -734,4 +748,361 @@ async fn get_event(State(s): State<AppState>, Path(id): Path<i64>) -> ApiResult 
 async fn remove(State(s): State<AppState>, Path(id): Path<i64>) -> ApiResult {
     s.store.delete_event(id).map_err(err)?;
     Ok(Json(json!({ "ok": true })))
+}
+
+// ---------------------------------------------------------------- settings
+
+/// Fields that take effect only after Gizmo restarts. `llm`, `ui` and `team` apply at once.
+const RESTART_FIELDS: [&str; 5] = ["port", "hotkeys.*", "capture.*", "privacy.*", "code.*"];
+
+fn current(s: &AppState) -> Config {
+    s.config.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Whether `cfg` differs from what this process started with in a field that needs a restart.
+fn restart_needed(started: &Config, cfg: &Config) -> bool {
+    let parts = |c: &Config| json!([c.port, c.hotkeys, c.capture, c.privacy, c.code]);
+    parts(started) != parts(cfg)
+}
+
+/// Fields the administrator's policy constrains; Settings shows them as set by the administrator.
+fn locked(policy: &Policy) -> Vec<&'static str> {
+    let mut l = vec![];
+    if !policy.allow_ocr {
+        l.push("capture.ocr");
+    }
+    if policy.max_retention_days > 0 {
+        l.push("capture.retention_days");
+    }
+    if !policy.allow_team_share {
+        l.push("team.share");
+    }
+    l
+}
+
+/// Which Claude API key Gizmo would use, for display: never the key itself.
+fn key_state(stored: Option<String>, configured: &str, env: Option<String>) -> serde_json::Value {
+    let found = [
+        ("settings", stored),
+        ("config", Some(configured.to_string())),
+        ("environment", env),
+    ]
+    .into_iter()
+    .find_map(|(src, k)| {
+        k.map(|k| k.trim().to_string())
+            .filter(|k| !k.is_empty())
+            .map(|k| (src, k))
+    });
+    match found {
+        Some((src, k)) => json!({ "set": true, "mask": crate::secret::mask(&k), "source": src }),
+        None => json!({ "set": false, "mask": "", "source": "" }),
+    }
+}
+
+fn current_key_state(cfg: &Config) -> serde_json::Value {
+    key_state(
+        crate::secret::get(crate::secret::ANTHROPIC_KEY),
+        &cfg.llm.anthropic.api_key,
+        crate::llm::env_var("ANTHROPIC_API_KEY"),
+    )
+}
+
+/// What `GET /api/settings` returns. The legacy key in config.toml is blanked.
+fn settings_json(
+    cfg: &Config,
+    policy: &Policy,
+    key: serde_json::Value,
+    restart_needed: bool,
+) -> serde_json::Value {
+    let mut shown = cfg.clone();
+    shown.llm.anthropic.api_key = String::new();
+    json!({
+        "config": shown,
+        "locked": locked(policy),
+        "policy": policy,
+        "restart": RESTART_FIELDS,
+        "restart_needed": restart_needed,
+        "key": key,
+        "providers": crate::config::providers(),
+    })
+}
+
+async fn get_settings(State(s): State<AppState>) -> ApiResult {
+    let cfg = current(&s);
+    let key = {
+        let cfg = cfg.clone();
+        tokio::task::spawn_blocking(move || current_key_state(&cfg))
+            .await
+            .map_err(|e| err(e.into()))?
+    };
+    let restart = restart_needed(&s.started, &cfg);
+    Ok(Json(settings_json(&cfg, &s.info.policy, key, restart)))
+}
+
+/// `new` over `base`, object by object: fields the body leaves out keep their current value.
+fn merge_json(base: &mut serde_json::Value, new: serde_json::Value) {
+    match (base, new) {
+        (serde_json::Value::Object(b), serde_json::Value::Object(n)) => {
+            for (k, v) in n {
+                match b.get_mut(&k) {
+                    Some(slot) => merge_json(slot, v),
+                    None => {
+                        b.insert(k, v);
+                    }
+                }
+            }
+        }
+        (b, n) => *b = n,
+    }
+}
+
+fn field_error(field: &str, message: impl Into<String>) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(crate::config::FieldError {
+            field: field.into(),
+            message: message.into(),
+        }),
+    )
+        .into_response()
+}
+
+/// The config a `PUT /api/settings` body asks for, on top of `cur`. Any API key in the body is
+/// ignored: the legacy value in config.toml stays, and keys go through `PUT /api/llm/key`.
+fn requested_config(
+    cur: &Config,
+    body: serde_json::Value,
+) -> Result<Config, crate::config::FieldError> {
+    let mut merged = json!(cur);
+    merge_json(&mut merged, body);
+    let mut cfg: Config =
+        serde_json::from_value(merged).map_err(|e| crate::config::FieldError {
+            field: "config".into(),
+            message: format!("Can't read these settings: {e}"),
+        })?;
+    cfg.llm.anthropic.api_key = cur.llm.anthropic.api_key.clone();
+    Ok(cfg)
+}
+
+/// Builds the model for `cfg` and puts it in the assistant's slot. A model that can't start
+/// (say, Anthropic without a key) leaves Gizmo capture-only; the error says why.
+async fn switch_model(s: &AppState, cfg: &crate::config::LlmConfig) -> Option<String> {
+    match crate::llm::build(cfg).await {
+        Ok(l) => {
+            tracing::info!("model: {}", l.name());
+            s.assistant.set_llm(l);
+            None
+        }
+        Err(e) => {
+            tracing::warn!("model provider unavailable ({e:#}); running capture-only");
+            s.assistant.set_llm(Arc::new(crate::llm::NoLlm));
+            Some(format!("{e:#}"))
+        }
+    }
+}
+
+/// One save at a time, so the file and the in-memory config can't disagree.
+static SAVING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[derive(Deserialize)]
+struct SettingsReq {
+    config: serde_json::Value,
+}
+async fn put_settings(State(s): State<AppState>, Json(r): Json<SettingsReq>) -> Response {
+    let _one = SAVING.lock().await;
+    let cur = current(&s);
+    let new = match requested_config(&cur, r.config) {
+        Ok(c) => c,
+        Err(e) => return (StatusCode::BAD_REQUEST, Json(e)).into_response(),
+    };
+    if let Err(e) = new.validate(&s.info.policy) {
+        return (StatusCode::BAD_REQUEST, Json(e)).into_response();
+    }
+    let path = std::path::PathBuf::from(&s.info.config_file);
+    let to_save = new.clone();
+    match tokio::task::spawn_blocking(move || to_save.save_to(&path)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => return err(e).into_response(),
+        Err(e) => return err(e.into()).into_response(),
+    }
+    let llm_changed = json!(cur.llm) != json!(new.llm);
+    *s.config.lock().unwrap_or_else(|e| e.into_inner()) = new.clone();
+    let model_error = if llm_changed {
+        switch_model(&s, &new.llm).await
+    } else {
+        None
+    };
+    let mut out = json!({
+        "restart_needed": restart_needed(&s.started, &new),
+        "model": s.assistant.llm().name(),
+    });
+    if let Some(e) = model_error {
+        out["model_error"] = json!(e);
+    }
+    Json(out).into_response()
+}
+
+#[derive(Deserialize)]
+struct KeyReq {
+    key: String,
+}
+/// Saves the Claude API key to Credential Manager (an empty key removes it).
+async fn put_key(State(s): State<AppState>, Json(r): Json<KeyReq>) -> Response {
+    let key = r.key.trim().to_string();
+    if key.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return field_error("key", "A key has no spaces in it; paste just the key.");
+    }
+    let stored = tokio::task::spawn_blocking(move || {
+        if key.is_empty() {
+            crate::secret::delete(crate::secret::ANTHROPIC_KEY)
+        } else {
+            crate::secret::set(crate::secret::ANTHROPIC_KEY, &key)
+        }
+    })
+    .await;
+    match stored {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => return err(e).into_response(),
+        Err(e) => return err(e.into()).into_response(),
+    }
+    let cfg = current(&s);
+    if cfg.llm.provider == "anthropic" {
+        switch_model(&s, &cfg.llm).await;
+    }
+    let key = tokio::task::spawn_blocking(move || current_key_state(&cfg)).await;
+    match key {
+        Ok(k) => Json(k).into_response(),
+        Err(e) => err(e.into()).into_response(),
+    }
+}
+
+/// "Test connection": one tiny call to the current model, only when the user clicks.
+async fn test_model(State(s): State<AppState>) -> ApiResult {
+    let llm = s.assistant.llm();
+    let started = std::time::Instant::now();
+    let r = tokio::time::timeout(crate::llm::CALL_TIMEOUT, llm.chat("Reply with OK.", "OK?")).await;
+    let ms = started.elapsed().as_millis() as u64;
+    let mut out = json!({ "ok": false, "model": llm.name(), "ms": ms });
+    match r {
+        Ok(Ok(_)) => out["ok"] = json!(true),
+        Ok(Err(e)) => out["error"] = json!(format!("{e:#}")),
+        Err(_) => out["error"] = json!("The model didn't answer in time."),
+    }
+    Ok(Json(out))
+}
+
+/// Starts a new Gizmo that waits for this one to exit, then quits this one.
+async fn restart(State(s): State<AppState>) -> ApiResult {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let exe = std::env::current_exe().map_err(|e| err(e.into()))?;
+    std::process::Command::new(exe)
+        .args(crate::restart_args(&args, std::process::id()))
+        .spawn()
+        .map_err(|e| err(e.into()))?;
+    tracing::info!("restarting at the user's request");
+    tokio::spawn(async {
+        // Let this response reach the page first.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        if let Some(quit) = QUIT.get() {
+            quit();
+            // The tray loop normally ends the process; if it doesn't, stop here.
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        }
+        std::process::exit(0);
+    });
+    let port = current(&s).port;
+    Ok(Json(
+        json!({ "ok": true, "url": format!("http://127.0.0.1:{port}") }),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_get_never_contains_key() {
+        let mut cfg = Config::default();
+        // The default redaction patterns mention the word "secret"; none here, so any
+        // "secret" in the response could only be the key.
+        cfg.privacy.redact_patterns.clear();
+        cfg.llm.anthropic.api_key = "sk-ant-secret".into();
+        let key = key_state(None, &cfg.llm.anthropic.api_key, None);
+        let out = settings_json(&cfg, &Policy::default(), key, false).to_string();
+        assert!(!out.contains("secret"), "{out}");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&out).unwrap()["key"]["set"],
+            json!(true)
+        );
+    }
+
+    #[test]
+    fn key_state_prefers_settings_then_config_then_environment() {
+        let k = key_state(
+            Some("sk-ant-api03-abcdefgh1111".into()),
+            "sk-ant-api03-zzzzzzzz2222",
+            None,
+        );
+        assert_eq!(k["source"], "settings");
+        assert_eq!(k["mask"], "sk-ant-…1111");
+        let k = key_state(None, " ", Some("sk-ant-api03-abcdefgh3333".into()));
+        assert_eq!(k["source"], "environment");
+        let k = key_state(None, "", None);
+        assert_eq!(
+            (k["set"].clone(), k["mask"].clone()),
+            (json!(false), json!(""))
+        );
+    }
+
+    #[test]
+    fn put_body_cannot_set_or_erase_the_key() {
+        let mut cur = Config::default();
+        cur.llm.anthropic.api_key = "sk-ant-legacy".into();
+        let body =
+            json!({ "llm": { "provider": "anthropic", "anthropic": { "api_key": "sk-ant-new" } } });
+        let c = requested_config(&cur, body).unwrap();
+        assert_eq!(c.llm.provider, "anthropic");
+        assert_eq!(c.llm.anthropic.api_key, "sk-ant-legacy");
+        // A partial body keeps every field it leaves out.
+        assert_eq!(c.port, cur.port);
+        assert_eq!(c.privacy.redact_patterns, cur.privacy.redact_patterns);
+        let blank =
+            requested_config(&cur, json!({ "llm": { "anthropic": { "api_key": "" } } })).unwrap();
+        assert_eq!(blank.llm.anthropic.api_key, "sk-ant-legacy");
+        assert_eq!(
+            requested_config(&cur, json!({ "port": "x" }))
+                .unwrap_err()
+                .field,
+            "config"
+        );
+    }
+
+    #[test]
+    fn restart_needed_only_for_restart_fields() {
+        let started = Config::default();
+        let mut c = started.clone();
+        c.llm.provider = "local".into();
+        c.ui.text_scale = 120;
+        c.team.share = false;
+        assert!(!restart_needed(&started, &c));
+        c.capture.poll_ms += 1;
+        assert!(restart_needed(&started, &c));
+        let mut c = started.clone();
+        c.port = 7999;
+        assert!(restart_needed(&started, &c));
+    }
+
+    #[test]
+    fn locked_follows_policy() {
+        assert!(locked(&Policy::default()).is_empty());
+        let strict = Policy {
+            allow_ocr: false,
+            allow_team_share: false,
+            max_retention_days: 30,
+        };
+        assert_eq!(
+            locked(&strict),
+            ["capture.ocr", "capture.retention_days", "team.share"]
+        );
+    }
 }

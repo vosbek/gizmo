@@ -134,7 +134,6 @@ impl Assistant {
     }
 
     /// Swap the model; the next `llm()` returns it. Calls already holding the old one finish on it.
-    #[allow(dead_code)] // called by the Settings API (next task)
     pub fn set_llm(&self, llm: Arc<dyn Llm>) {
         *self.llm.write().unwrap_or_else(|e| e.into_inner()) = llm;
     }

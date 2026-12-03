@@ -33,7 +33,9 @@ fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
     // The background process (no subcommand) logs to a file; helpers (hooks, MCP, CLI) to
     // stderr, which never reaches stdout (that belongs to MCP when running `gizmo mcp`).
-    let background = args.get(1).is_none_or(|a| a == "--open" || a == "--demo");
+    let background = args
+        .get(1)
+        .is_none_or(|a| a == "--open" || a == "--demo" || a == "--after");
     let filter = || {
         tracing_subscriber::EnvFilter::try_from_default_env()
             .unwrap_or_else(|_| "gizmo=info".into())
@@ -202,6 +204,16 @@ fn main() -> Result<()> {
         _ => {}
     }
 
+    // Restarted from Settings: let the old process let go of the port, tray and hotkeys first.
+    let after = args
+        .iter()
+        .position(|a| a == "--after")
+        .and_then(|i| args.get(i + 1))
+        .and_then(|p| p.parse::<u32>().ok());
+    if let Some(pid) = after {
+        wait_for_exit(pid, std::time::Duration::from_secs(10));
+    }
+
     let mut cfg = config::Config::load_or_create(&paths.config_file)?;
     let policy = config::Policy::load();
     cfg.apply(&policy);
@@ -296,6 +308,7 @@ fn main() -> Result<()> {
             cfg.code.reindex_secs.max(10),
         ));
     }
+    let started = Arc::new(cfg.clone());
     let state = server::AppState {
         store,
         assistant: assistant.clone(),
@@ -322,11 +335,26 @@ fn main() -> Result<()> {
             retention_days: cfg.capture.retention_days,
             demo: demo_mode,
         }),
+        config: Arc::new(std::sync::Mutex::new(cfg.clone())),
+        started,
     };
     let addr = SocketAddr::from(([127, 0, 0, 1], cfg.port));
     let url = format!("http://127.0.0.1:{}", cfg.port);
 
-    let listener = rt.block_on(tokio::net::TcpListener::bind(addr))?;
+    let listener = rt.block_on(async {
+        // After a restart the old process may hold the port a moment longer.
+        let mut tries = if after.is_some() { 20 } else { 1 };
+        loop {
+            match tokio::net::TcpListener::bind(addr).await {
+                Ok(l) => return Ok(l),
+                Err(e) if tries <= 1 => return Err(e),
+                Err(_) => {
+                    tries -= 1;
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                }
+            }
+        }
+    })?;
     rt.spawn(async move {
         if let Err(e) = axum::serve(listener, server::router(state)).await {
             tracing::error!("server stopped: {e}");
@@ -373,6 +401,50 @@ fn run_headless(rt: &tokio::runtime::Runtime, url: &str, open_now: bool) -> Resu
     Ok(())
 }
 
+/// The arguments a restarted Gizmo runs with: this one's (without the program name), less
+/// `--open` (the window is already open) and any earlier `--after <pid>`, plus `--after <pid>`.
+pub fn restart_args(orig: &[String], pid: u32) -> Vec<String> {
+    let mut out = Vec::with_capacity(orig.len() + 2);
+    let mut it = orig.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--after" => {
+                it.next();
+            }
+            "--open" => {}
+            _ => out.push(a.clone()),
+        }
+    }
+    out.extend(["--after".to_string(), pid.to_string()]);
+    out
+}
+
+/// Waits until process `pid` has exited, for at most `limit`. Returns early if it's already gone.
+fn wait_for_exit(pid: u32, limit: std::time::Duration) {
+    #[cfg(windows)]
+    // SAFETY: the handle from OpenProcess is checked for null and closed after the wait.
+    unsafe {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+        };
+        let h = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if h.is_null() {
+            return; // already gone (or not ours to wait for)
+        }
+        WaitForSingleObject(h, limit.as_millis().min(u32::MAX as u128) as u32);
+        CloseHandle(h);
+    }
+    #[cfg(not(windows))]
+    {
+        let proc_dir = std::path::PathBuf::from(format!("/proc/{pid}"));
+        let until = std::time::Instant::now() + limit;
+        while proc_dir.exists() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+}
+
 /// Release builds use the GUI subsystem (no console window). For CLI subcommands,
 /// borrow the terminal that launched us so output is visible.
 fn attach_console() {
@@ -413,3 +485,35 @@ USAGE
   gizmo team-push [remote]   publish this branch's thread handover (what the pre-push hook runs)
   gizmo mcp                  MCP server over stdio for Claude Code:
                                claude mcp add gizmo -- <path-to>/gizmo.exe mcp";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn strings(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn restart_args_add_after_and_drop_an_old_one() {
+        assert_eq!(restart_args(&[], 42), strings(&["--after", "42"]));
+        assert_eq!(
+            restart_args(&strings(&["--demo", "--after", "7", "--open"]), 42),
+            strings(&["--demo", "--after", "42"])
+        );
+    }
+
+    #[test]
+    fn wait_for_exit_returns_at_once_for_a_finished_process() {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--list")
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        let t = std::time::Instant::now();
+        wait_for_exit(pid, std::time::Duration::from_secs(10));
+        assert!(t.elapsed() < std::time::Duration::from_secs(5));
+    }
+}

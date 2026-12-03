@@ -16,6 +16,68 @@ pub struct Config {
     pub hotkeys: HotkeyConfig,
     pub code: CodeConfig,
     pub team: TeamConfig,
+    pub ui: UiConfig,
+}
+
+/// Appearance and accessibility of the window (read by the UI; no restart needed).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiConfig {
+    /// Text size in percent, 90..=150.
+    pub text_scale: u16,
+    /// "system" (follow Windows) | "on" | "off"
+    pub reduce_motion: String,
+    pub high_contrast: bool,
+    /// "comfortable" | "compact"
+    pub density: String,
+    pub underline_links: bool,
+    /// Rail tabs not shown (Settings and Help are always shown).
+    pub hidden_tabs: Vec<String>,
+}
+
+impl Default for UiConfig {
+    fn default() -> Self {
+        Self {
+            text_scale: 100,
+            reduce_motion: "system".into(),
+            high_contrast: false,
+            density: "comfortable".into(),
+            underline_links: false,
+            hidden_tabs: vec![],
+        }
+    }
+}
+
+/// Why a config can't be saved: the field's path (as the Settings page names it) and a message.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FieldError {
+    pub field: String,
+    pub message: String,
+}
+
+impl FieldError {
+    fn new(field: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            field: field.into(),
+            message: message.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for FieldError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.field, self.message)
+    }
+}
+
+/// Model providers this build can use, in the order Settings offers them.
+pub fn providers() -> Vec<&'static str> {
+    let mut p = vec!["anthropic", "bedrock", "local"];
+    if cfg!(feature = "embedded") {
+        p.push("embedded");
+    }
+    p.push("none");
+    p
 }
 
 /// Team threads (see team.rs).
@@ -238,6 +300,7 @@ impl Default for Config {
             hotkeys: HotkeyConfig::default(),
             code: CodeConfig::default(),
             team: TeamConfig::default(),
+            ui: UiConfig::default(),
         }
     }
 }
@@ -409,6 +472,123 @@ impl Config {
         }
     }
 
+    /// Checks what Settings is about to save, field by field; the first problem wins.
+    /// Policy limits are errors here, not silently applied: the page must not offer them.
+    pub fn validate(&self, policy: &Policy) -> std::result::Result<(), FieldError> {
+        if self.port < 1024 {
+            return Err(FieldError::new(
+                "port",
+                "Use a port from 1024 to 65535; lower ones need administrator rights.",
+            ));
+        }
+        for (field, spec) in [
+            ("hotkeys.open", &self.hotkeys.open),
+            ("hotkeys.stash_clipboard", &self.hotkeys.stash_clipboard),
+        ] {
+            if let Err(e) = check_hotkey(spec) {
+                return Err(FieldError::new(field, e));
+            }
+        }
+        if self.capture.ocr && !policy.allow_ocr {
+            return Err(FieldError::new(
+                "capture.ocr",
+                "Your administrator has turned screen text off.",
+            ));
+        }
+        let max = policy.max_retention_days;
+        if max > 0 && (self.capture.retention_days == 0 || self.capture.retention_days > max) {
+            return Err(FieldError::new(
+                "capture.retention_days",
+                format!("Your administrator allows at most {max} days."),
+            ));
+        }
+        if self.team.share && !policy.allow_team_share {
+            return Err(FieldError::new(
+                "team.share",
+                "Your administrator has turned team sharing off.",
+            ));
+        }
+        for (i, p) in self.privacy.redact_patterns.iter().enumerate() {
+            if let Err(e) = regex::Regex::new(p) {
+                let first = e
+                    .to_string()
+                    .lines()
+                    .last()
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                return Err(FieldError::new(
+                    format!("privacy.redact_patterns[{i}]"),
+                    format!("Not a valid pattern: {first}"),
+                ));
+            }
+        }
+        if !providers().contains(&self.llm.provider.as_str()) {
+            return Err(FieldError::new(
+                "llm.provider",
+                format!("Choose one of: {}.", providers().join(", ")),
+            ));
+        }
+        if !(90..=150).contains(&self.ui.text_scale) {
+            return Err(FieldError::new(
+                "ui.text_scale",
+                "Text size is 90 to 150 percent.",
+            ));
+        }
+        if !["system", "on", "off"].contains(&self.ui.reduce_motion.as_str()) {
+            return Err(FieldError::new(
+                "ui.reduce_motion",
+                "Choose system, on or off.",
+            ));
+        }
+        if !["comfortable", "compact"].contains(&self.ui.density.as_str()) {
+            return Err(FieldError::new(
+                "ui.density",
+                "Choose comfortable or compact.",
+            ));
+        }
+        if self
+            .ui
+            .hidden_tabs
+            .iter()
+            .any(|t| t == "settings" || t == "help")
+        {
+            return Err(FieldError::new(
+                "ui.hidden_tabs",
+                "Settings and Help can't be hidden.",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Writes this config into `path`, keeping what's already there that Gizmo doesn't manage:
+    /// comments, formatting, unknown keys. `[llm.anthropic].api_key` is never written: a legacy
+    /// key in the file stays as it is, and keys are saved only to Credential Manager.
+    pub fn save_to(&self, path: &Path) -> Result<()> {
+        let mut doc: toml_edit::DocumentMut = match std::fs::read_to_string(path) {
+            Ok(raw) => raw
+                .parse()
+                .with_context(|| format!("parsing {}", path.display()))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Default::default(),
+            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+        };
+        let mut new: toml_edit::DocumentMut = toml::to_string(self)?.parse()?;
+        if let Some(a) = new
+            .get_mut("llm")
+            .and_then(|l| l.get_mut("anthropic"))
+            .and_then(|a| a.as_table_like_mut())
+        {
+            a.remove("api_key");
+        }
+        let mut next = last_position(doc.as_table()) + 1;
+        merge_table(doc.as_table_mut(), new.as_table(), &mut next);
+        let tmp = path.with_extension("toml.tmp");
+        std::fs::write(&tmp, doc.to_string())
+            .with_context(|| format!("writing {}", tmp.display()))?;
+        std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;
+        Ok(())
+    }
+
     pub fn load_or_create(path: &Path) -> Result<Self> {
         if path.exists() {
             let raw = std::fs::read_to_string(path)?;
@@ -420,6 +600,89 @@ impl Config {
             Ok(cfg)
         }
     }
+}
+
+/// The highest table position in the file, so tables Gizmo adds go after the user's.
+fn last_position(t: &toml_edit::Table) -> isize {
+    t.iter()
+        .filter_map(|(_, i)| i.as_table())
+        .map(last_position)
+        .fold(t.position().unwrap_or(0), isize::max)
+}
+
+/// A table copied from the serialized config, renumbered to sit at the end of the file.
+fn placed(mut t: toml_edit::Table, next: &mut isize) -> toml_edit::Table {
+    t.set_position(Some(*next));
+    *next += 1;
+    for (_, item) in t.iter_mut() {
+        if let toml_edit::Item::Table(sub) = item {
+            *sub = placed(std::mem::take(sub), next);
+        }
+    }
+    t
+}
+
+/// Copies every key of `new` into `old`. Values that changed take the new value but keep the
+/// old one's comments; tables merge recursively; keys only in `old` stay.
+fn merge_table(old: &mut toml_edit::Table, new: &toml_edit::Table, next: &mut isize) {
+    use toml_edit::Item;
+    for (key, item) in new.iter() {
+        match (old.get_mut(key), item) {
+            (Some(o), Item::Table(n)) if o.is_table_like() => match o {
+                Item::Table(ot) => merge_table(ot, n, next),
+                // An inline table in the user's file: keep it inline.
+                Item::Value(toml_edit::Value::InlineTable(it)) => {
+                    let mut t = it.clone().into_table();
+                    merge_table(&mut t, n, next);
+                    *it = t.into_inline_table();
+                }
+                _ => {
+                    old.insert(key, Item::Table(placed(n.clone(), next)));
+                }
+            },
+            (None, Item::Table(n)) => {
+                old.insert(key, Item::Table(placed(n.clone(), next)));
+            }
+            (Some(Item::Value(ov)), Item::Value(nv)) => {
+                if !same_value(ov, nv) {
+                    let decor = ov.decor().clone();
+                    *ov = nv.clone();
+                    *ov.decor_mut() = decor;
+                }
+            }
+            _ => {
+                old.insert(key, item.clone());
+            }
+        }
+    }
+}
+
+/// Same TOML value, ignoring formatting (so `0.2` stays `0.2` and `[ "a" ]` keeps its spacing).
+fn same_value(a: &toml_edit::Value, b: &toml_edit::Value) -> bool {
+    let parse = |v: &toml_edit::Value| -> Option<toml::Value> {
+        let s = format!("v = {}", v.clone().decorated("", ""));
+        toml::from_str::<toml::Table>(&s).ok()?.remove("v")
+    };
+    match (parse(a), parse(b)) {
+        (Some(toml::Value::Float(x)), Some(toml::Value::Float(y))) => (x as f32) == (y as f32),
+        (Some(x), Some(y)) => x == y,
+        _ => false,
+    }
+}
+
+/// A global hotkey spec as the shell parses it; empty means "off".
+fn check_hotkey(spec: &str) -> std::result::Result<(), String> {
+    if spec.trim().is_empty() {
+        return Ok(());
+    }
+    #[cfg(feature = "tray")]
+    {
+        spec.parse::<global_hotkey::hotkey::HotKey>()
+            .map(|_| ())
+            .map_err(|e| format!("Not a hotkey Gizmo understands ({e}). Try ctrl+alt+KeyK."))
+    }
+    #[cfg(not(feature = "tray"))]
+    Ok(())
 }
 
 #[cfg(test)]
@@ -468,6 +731,143 @@ mod tests {
             "a missing policy allows everything"
         );
         assert_eq!(c.capture.retention_days, 7);
+    }
+
+    #[test]
+    fn save_keeps_comments_and_unknown_keys() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "# my settings
+port = 7911 # chosen port
+mystery = \"kept\"
+
+[llm]
+provider = \"local\"
+
+[llm.anthropic]
+# old key, keep it
+api_key = \"sk-ant-legacy\"
+
+[extra]
+answer = 42
+",
+        )
+        .unwrap();
+        let mut c = Config::load_or_create(&path).unwrap();
+        c.port = 7912;
+        c.llm.anthropic.api_key = String::new(); // what the API hands back: never a key
+        c.ui.text_scale = 120;
+        c.save_to(&path).unwrap();
+        let raw = std::fs::read_to_string(&path).unwrap();
+        for kept in [
+            "# my settings",
+            "# chosen port",
+            "mystery = \"kept\"",
+            "# old key, keep it",
+            "api_key = \"sk-ant-legacy\"",
+            "[extra]",
+            "answer = 42",
+        ] {
+            assert!(
+                raw.contains(kept),
+                "lost {kept:?} in:
+{raw}"
+            );
+        }
+        let back = Config::load_or_create(&path).unwrap();
+        assert_eq!(back.port, 7912);
+        assert_eq!(back.ui.text_scale, 120);
+        assert_eq!(back.llm.provider, "local");
+        assert_eq!(back.llm.anthropic.api_key, "sk-ant-legacy");
+        assert!((back.llm.temperature - 0.2).abs() < 1e-6);
+        // Saving a key-less config over a file without one never writes an api_key line.
+        let fresh = tmp.path().join("fresh.toml");
+        Config::default().save_to(&fresh).unwrap();
+        assert!(!std::fs::read_to_string(&fresh).unwrap().contains("api_key"));
+    }
+
+    fn field_err(c: &Config, policy: &Policy) -> String {
+        c.validate(policy).unwrap_err().field
+    }
+
+    #[test]
+    fn validate_rejects_bad_regex() {
+        let mut c = Config::default();
+        c.privacy.redact_patterns = vec!["(unclosed".into()];
+        assert_eq!(
+            field_err(&c, &Policy::default()),
+            "privacy.redact_patterns[0]"
+        );
+        assert!(Config::default().validate(&Policy::default()).is_ok());
+    }
+
+    #[cfg(feature = "tray")]
+    #[test]
+    fn validate_rejects_bad_hotkey() {
+        let mut c = Config::default();
+        c.hotkeys.stash_clipboard = "ctrl+alt+NotAKey".into();
+        assert_eq!(field_err(&c, &Policy::default()), "hotkeys.stash_clipboard");
+        c.hotkeys.stash_clipboard = String::new(); // empty disables it
+        assert!(c.validate(&Policy::default()).is_ok());
+    }
+
+    #[test]
+    fn validate_rejects_low_port() {
+        let c = Config {
+            port: 80,
+            ..Config::default()
+        };
+        let e = c.validate(&Policy::default()).unwrap_err();
+        assert_eq!(e.field, "port");
+        assert!(!e.message.is_empty());
+    }
+
+    #[test]
+    fn validate_respects_policy_retention() {
+        let policy = Policy {
+            max_retention_days: 30,
+            ..Policy::default()
+        };
+        let mut c = Config::default();
+        c.capture.retention_days = 90;
+        assert_eq!(field_err(&c, &policy), "capture.retention_days");
+        c.capture.retention_days = 0; // keep everything: also beyond the limit
+        assert_eq!(field_err(&c, &policy), "capture.retention_days");
+        c.capture.retention_days = 30;
+        assert!(c.validate(&policy).is_ok());
+
+        let strict = Policy {
+            allow_ocr: false,
+            allow_team_share: false,
+            max_retention_days: 0,
+        };
+        let mut c = Config::default();
+        c.team.share = false;
+        assert_eq!(field_err(&c, &strict), "capture.ocr");
+        c.capture.ocr = false;
+        c.team.share = true;
+        assert_eq!(field_err(&c, &strict), "team.share");
+    }
+
+    #[test]
+    fn ui_defaults() {
+        let c: Config = toml::from_str("port = 7911").unwrap();
+        assert_eq!(c.ui.text_scale, 100);
+        assert_eq!(c.ui.reduce_motion, "system");
+        assert!(!c.ui.high_contrast && !c.ui.underline_links);
+        assert_eq!(c.ui.density, "comfortable");
+        assert!(c.ui.hidden_tabs.is_empty());
+        let mut c = Config::default();
+        c.ui.text_scale = 200;
+        assert_eq!(field_err(&c, &Policy::default()), "ui.text_scale");
+        let mut c = Config::default();
+        c.ui.density = "tiny".into();
+        assert_eq!(field_err(&c, &Policy::default()), "ui.density");
+        let mut c = Config::default();
+        c.ui.hidden_tabs = vec!["settings".into()];
+        assert_eq!(field_err(&c, &Policy::default()), "ui.hidden_tabs");
     }
 
     #[test]

@@ -24,6 +24,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "signal", "io-std", "io-util"] }
 toml = "0.9"
+# Saving config.toml keeps the user's comments and keys Gizmo doesn't know.
+toml_edit = "0.25"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
@@ -72,6 +74,7 @@ windows-sys = { version = "0.59", features = [
   "Win32_System_DataExchange",
   "Win32_System_Registry",
   "Win32_Security_Credentials",
+  "Win32_System_Threading",
 ] }
 
 # WinRT OCR (Windows.Media.Ocr) and the GDI screen copy it reads from. Same version wry already pulls in.
