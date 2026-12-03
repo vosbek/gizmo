@@ -10,6 +10,7 @@ mod config;
 mod demo;
 mod extract;
 mod gitcap;
+mod graph;
 mod llm;
 mod logfile;
 mod mcp;

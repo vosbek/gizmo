@@ -37,7 +37,6 @@ pub struct Node {
     pub last_seen: i64,
 }
 
-#[allow(dead_code)] // read by graph.rs
 #[derive(Debug, Clone, Serialize)]
 pub struct CommitRow {
     pub sha: String,
@@ -100,7 +99,7 @@ CREATE TABLE IF NOT EXISTS event_nodes (
   source   TEXT NOT NULL DEFAULT 'capture',   -- capture | model (Enrich; never a relation endpoint)
   PRIMARY KEY (event_id, node_id)
 );
-CREATE INDEX IF NOT EXISTS event_nodes_node ON event_nodes(node_id);
+CREATE INDEX IF NOT EXISTS event_nodes_node ON event_nodes(node_id, event_id);
 
 -- One row per commit capture. Names only; git stays the authority for content.
 CREATE TABLE IF NOT EXISTS commits (
@@ -836,7 +835,6 @@ impl Store {
 
     /// The commit whose SHA starts with `prefix` (at least 7 hex digits), newest first. A full
     /// SHA also finds a commit stored under its short form.
-    #[allow(dead_code)] // read by graph.rs
     pub fn commit_by_prefix(&self, prefix: &str) -> Result<Option<CommitRow>> {
         let p = prefix.trim().to_lowercase();
         if !is_sha(&p) {

@@ -202,7 +202,7 @@ pub fn assign(store: &Store, event_id: i64, create: bool) -> Result<Option<i64>>
         let nodes: Vec<EventNode> = {
             let mut st = tx.prepare(
                 "SELECT n.id, n.kind, n.label FROM event_nodes en JOIN nodes n ON n.id = en.node_id
-                 WHERE en.event_id = ?1",
+                 WHERE en.event_id = ?1 AND en.source = 'capture'",
             )?;
             let rows = st.query_map([event_id], |r| {
                 Ok(EventNode {
