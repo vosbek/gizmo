@@ -31,6 +31,12 @@ impl Bedrock {
         if !b.aws_profile.is_empty() {
             loader = loader.profile_name(&b.aws_profile);
         }
+        let loader = loader.timeout_config(
+            aws_config::timeout::TimeoutConfig::builder()
+                .connect_timeout(std::time::Duration::from_secs(10))
+                .operation_timeout(super::CALL_TIMEOUT)
+                .build(),
+        );
         let sdk = loader.load().await;
         Ok(Self {
             client: Client::new(&sdk),

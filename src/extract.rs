@@ -109,6 +109,15 @@ pub fn from_window(process: &str, title: &str) -> Vec<Entity> {
     dedupe(out)
 }
 
+/// Entities from OCR'd screen text. Like `from_text`, minus `domain`: a screen is full of
+/// links you never chose (ads, comments, sidebars). The page itself comes from the window title.
+pub fn from_screen(text: &str) -> Vec<Entity> {
+    from_text(text)
+        .into_iter()
+        .filter(|e| e.kind != "domain")
+        .collect()
+}
+
 /// Entities from arbitrary text (clipboard, notes, AI answers).
 pub fn from_text(text: &str) -> Vec<Entity> {
     let mut out = Vec::new();
@@ -174,12 +183,28 @@ pub fn classify(text: &str) -> &'static str {
     }
 }
 
+/// Always applied, on top of `[privacy].redact_patterns`: an existing config.toml keeps the
+/// pattern list it was written with, so provider keys can't rely on config defaults.
+const BUILTIN_SECRETS: &[&str] = &[
+    // Anthropic, OpenAI and similar `sk-` keys
+    r"\bsk-(?:ant-)?[A-Za-z0-9_-]{20,}",
+    // GitHub tokens
+    r"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})",
+    // Slack tokens
+    r"\bxox[abposr]-[A-Za-z0-9-]{10,}",
+];
+
 pub struct Redactor {
     patterns: Vec<Regex>,
 }
 
 impl Redactor {
     pub fn new(patterns: &[String]) -> Self {
+        let patterns = BUILTIN_SECRETS
+            .iter()
+            .map(|p| p.to_string())
+            .chain(patterns.iter().cloned())
+            .collect::<Vec<_>>();
         let patterns = patterns
             .iter()
             .filter_map(|p| match Regex::new(p) {
@@ -307,6 +332,20 @@ mod tests {
     }
 
     #[test]
+    fn screen_text_keeps_work_entities_but_not_every_link_on_the_page() {
+        let k: Vec<String> = from_screen(
+            "CLAIM-482 see https://github.com/acme/claims-api/pull/12              ad https://pnypo.shop/ and https://s.team/p/x NullPointerException",
+        )
+        .iter()
+        .map(|e| format!("{}:{}", e.kind, e.key))
+        .collect();
+        assert!(k.contains(&"ticket:claim-482".into()), "{k:?}");
+        assert!(k.contains(&"pr:acme/claims-api#12".into()), "{k:?}");
+        assert!(k.contains(&"error:nullpointerexception".into()), "{k:?}");
+        assert!(!k.iter().any(|x| x.starts_with("domain:")), "{k:?}");
+    }
+
+    #[test]
     fn redaction() {
         let r = Redactor::new(&crate::config::PrivacyConfig::default().redact_patterns);
         let s = r.apply("ssn 123-45-6789 key AKIAABCDEFGHIJKLMNOP password=hunter2");
@@ -314,5 +353,24 @@ mod tests {
             !s.contains("6789") && !s.contains("AKIA") && !s.contains("hunter2"),
             "{s}"
         );
+    }
+
+    #[test]
+    fn redacts_provider_keys_even_with_no_configured_patterns() {
+        // Configs written before these patterns existed keep their old redact_patterns list,
+        // so API keys and tokens must be caught by built-in patterns, not config defaults.
+        let r = Redactor::new(&[]);
+        for key in [
+            "sk-ant-api03-AbCdEf0123456789_AbCdEf0123456789-xyz",
+            "sk-ant-usr-AbCdEf0123456789_AbCdEf0123456789",
+            "sk-proj-AbCdEf0123456789AbCdEf0123456789",
+            "ghp_AbCdEf0123456789AbCdEf0123456789AbCd",
+            "github_pat_11AbCdEf0123456789_AbCdEf0123456789",
+            "xoxb-1234567890-AbCdEf0123456789",
+        ] {
+            let s = r.apply(&format!("copied {key} here"));
+            assert_eq!(s, "copied [REDACTED] here", "{key}");
+        }
+        assert_eq!(r.apply("task-ant-sk shows up"), "task-ant-sk shows up");
     }
 }

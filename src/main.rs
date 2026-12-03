@@ -11,6 +11,7 @@ mod extract;
 mod gitcap;
 mod llm;
 mod mcp;
+mod ocr;
 mod server;
 #[cfg(feature = "tray")]
 mod shell;
@@ -83,6 +84,17 @@ fn main() -> Result<()> {
                     Ok(())
                 }
             };
+        }
+        // Child of the capture loop: OCR one window, print its text, exit (memory back to the OS).
+        Some("ocr") => {
+            let hwnd = args
+                .iter()
+                .position(|a| a == "--hwnd")
+                .and_then(|i| args.get(i + 1))
+                .and_then(|s| s.parse::<isize>().ok())
+                .or_else(ocr::foreground_hwnd)
+                .ok_or_else(|| anyhow::anyhow!("no window to read"))?;
+            return ocr::run_child(hwnd);
         }
         #[cfg(feature = "tray")]
         Some("window") => {
@@ -271,6 +283,7 @@ USAGE
   gizmo --open               run and open the UI
   gizmo --demo --open        try it on two fictional days (separate db, no capture)
   gizmo --paths              print config and database locations
+  gizmo ocr [--hwnd N]       print the text in a window (default: the one in front) via Windows OCR
   gizmo --install-autostart  start at login (per-user)
   gizmo index [path]         index a repo for context packs (any path inside it)
   gizmo hook install         add a post-commit hook to the current git repo

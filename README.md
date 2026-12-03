@@ -59,6 +59,15 @@ Every capture runs a cheap, deterministic extractor (no model):
 
 - **Window titles**: VS Code/Cursor (`file - repo - …`), JetBrains, Visual Studio, Teams chats and
   meetings, Outlook subjects, browser page titles.
+- **Screen text**: when a window takes focus, Gizmo reads the text in it with Windows' built-in
+  OCR (`Windows.Media.Ocr`, on-device, no model download, nothing sent anywhere) and runs the text
+  extractor below on it. Each read runs in a short-lived `gizmo ocr` child process (about 30-45 MB
+  peak, 30-80 ms of CPU, then exits), so the background process doesn't grow. The same window is
+  re-read at most once a minute, excluded apps and titles are never read, and the screenshot is
+  never stored: only the redacted text, capped by `[capture] ocr_max_chars`. Lines an app shows on
+  every page (browser tabs and bookmarks, menus, sidebars) are learned per app and dropped, and
+  links on screen don't become graph nodes (the page comes from the window title). Turn it off
+  with `[capture] ocr = false`.
 - **Text**: Jira-style keys, GitHub repos/PRs/issues, URLs to domains, Windows paths, source file
   names, error signatures (`NullPointerException`, `error[E0308]`, `ORA-00942`, HTTP 4xx/5xx).
 - **Commits** (via the hook): repo, branch, files and any ticket keys in branch, subject or body.
@@ -135,6 +144,22 @@ So "fix the error I hit in claims-intake-api this morning" works without pasting
 ## Models
 
 Pick one with `[llm] provider = "..."`. Switching is a config change.
+
+### Claude API (`anthropic`)
+
+```toml
+[llm]
+provider = "anthropic"
+
+[llm.anthropic]
+model = "claude-sonnet-5-5"   # or claude-haiku-5-5 for cheaper, faster actions
+api_key = ""                  # empty = read ANTHROPIC_API_KEY from the environment
+```
+
+Set the key once per user, then restart Gizmo:
+`[Environment]::SetEnvironmentVariable('ANTHROPIC_API_KEY', '<key>', 'User')`.
+API keys (`sk-ant-…`, `sk-…`, GitHub and Slack tokens) are always redacted from captures,
+whatever `redact_patterns` says.
 
 ### Bedrock via an application inference profile (`bedrock`)
 
@@ -223,11 +248,17 @@ drafting grid. On Today, the train is yesterday's work, so it changes every day 
 
 Conservative defaults, because this is a workstation monitor at an insurer:
 
-- **No keystrokes, no screenshots.** It reads the foreground window title and process, clipboard
-  text (≤ 20k chars), the idle timer, and commits you opt in per repo.
-- **Excluded apps and titles** (password managers, lock screen, credential prompts, InPrivate/incognito)
-  are never recorded. Add yours in `[privacy]`.
-- **Redaction before storage**: SSNs, card-like numbers, AWS keys, JWTs, `password=`/`token=` pairs.
+- **No keystrokes, no stored screenshots.** It reads the foreground window title and process,
+  clipboard text (≤ 20k chars), the idle timer, commits you opt in per repo, and (with
+  `[capture] ocr = true`, the default) the text in each window you switch to via on-device Windows
+  OCR. The screenshot is discarded; only redacted text is kept. Set `ocr = false` for title-only capture.
+- **Excluded apps and titles** (password managers, lock screen, credential prompts, Edge InPrivate,
+  Chrome incognito, Firefox private browsing) are never recorded or read. Add yours in `[privacy]`.
+- **Clipboard copies made while recording is blocked are dropped, not deferred**: paused, an excluded
+  app in front, the lock screen, or a copy the source marked private
+  (`ExcludeClipboardContentFromMonitorProcessing`, which password managers set).
+- **Redaction before storage**: SSNs, card-like numbers, AWS keys, JWTs, `password=`/`token=` pairs,
+  and always (whatever the config says) `sk-…` API keys and GitHub and Slack tokens.
   Add patterns for policy or claim numbers.
 - **Models are called only when you click.** `auto_enrich = false`.
 - **Local-only API** on `127.0.0.1` with a Host-header check (blocks DNS rebinding) and JSON-only

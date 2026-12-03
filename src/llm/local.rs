@@ -26,12 +26,8 @@ impl Local {
                     .map(|h| h == "127.0.0.1" || h == "localhost" || h == "[::1]")
             })
             .unwrap_or(false);
-        let mut http = reqwest::Client::builder();
-        if is_loopback {
-            http = http.no_proxy();
-        }
         Self {
-            http: http.build().unwrap_or_default(),
+            http: super::http_client(super::CALL_TIMEOUT, is_loopback),
             base: cfg.local.base_url.trim_end_matches('/').to_string(),
             model: cfg.local.model.clone(),
             max_tokens: cfg.max_tokens,

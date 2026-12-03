@@ -71,6 +71,12 @@ pub struct CaptureConfig {
     pub clipboard: bool,
     /// Ignore clipboard text longer than this (characters).
     pub clipboard_max_chars: usize,
+    /// Read the text in each window you switch to with on-device Windows OCR (nothing leaves
+    /// the machine). Runs in a short-lived child process; the same window is re-read at most
+    /// once a minute. Excluded apps and titles are never read.
+    pub ocr: bool,
+    /// Keep at most this many characters of OCR text per window.
+    pub ocr_max_chars: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -90,13 +96,34 @@ pub struct PrivacyConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LlmConfig {
-    /// "bedrock" | "local" | "embedded" | "none"
+    /// "anthropic" | "bedrock" | "local" | "embedded" | "none"
     pub provider: String,
+    pub anthropic: AnthropicConfig,
     pub bedrock: BedrockConfig,
     pub local: LocalConfig,
     pub embedded: EmbeddedConfig,
     pub max_tokens: i32,
     pub temperature: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AnthropicConfig {
+    /// Claude API model ID, e.g. claude-sonnet-5-5 or claude-haiku-5-5.
+    pub model: String,
+    /// Leave empty to read ANTHROPIC_API_KEY from the environment (keeps the key out of this file).
+    pub api_key: String,
+    pub base_url: String,
+}
+
+impl Default for AnthropicConfig {
+    fn default() -> Self {
+        Self {
+            model: "claude-sonnet-5-5".into(),
+            api_key: String::new(),
+            base_url: "https://api.anthropic.com".into(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -153,6 +180,8 @@ impl Default for CaptureConfig {
             idle_after_secs: 180,
             clipboard: true,
             clipboard_max_chars: 20_000,
+            ocr: true,
+            ocr_max_chars: 8_000,
         }
     }
 }
@@ -168,7 +197,12 @@ impl Default for PrivacyConfig {
                 "credentialuibroker.exe".into(),
                 "lockapp.exe".into(),
             ],
-            exclude_title_contains: vec!["inprivate".into(), "incognito".into(), "password".into()],
+            exclude_title_contains: vec![
+                "inprivate".into(),        // Edge
+                "incognito".into(),        // Chrome
+                "private browsing".into(), // Firefox
+                "password".into(),
+            ],
             redact_patterns: vec![
                 // US SSN
                 r"\b\d{3}-\d{2}-\d{4}\b".into(),
@@ -190,10 +224,12 @@ impl Default for LlmConfig {
     fn default() -> Self {
         Self {
             provider: "bedrock".into(),
+            anthropic: AnthropicConfig::default(),
             bedrock: BedrockConfig::default(),
             local: LocalConfig::default(),
             embedded: EmbeddedConfig::default(),
-            max_tokens: 1200,
+            // Current Claude models think by default and thinking counts toward this limit.
+            max_tokens: 4000,
             temperature: 0.2,
         }
     }

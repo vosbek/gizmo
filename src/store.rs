@@ -218,6 +218,16 @@ impl Store {
         Ok(())
     }
 
+    /// Replaces an event's text (e.g. OCR of a focus window); the FTS trigger reindexes it.
+    pub fn set_event_text(&self, event_id: i64, text: &str) -> Result<()> {
+        let c = self.conn.lock().unwrap();
+        c.execute(
+            "UPDATE events SET text = ?1 WHERE id = ?2",
+            params![text, event_id],
+        )?;
+        Ok(())
+    }
+
     pub fn set_pinned(&self, event_id: i64, pinned: bool) -> Result<()> {
         let c = self.conn.lock().unwrap();
         c.execute(
@@ -625,6 +635,16 @@ fn cosine(a: &[f32], b: &[f32]) -> f32 {
 mod tests {
     use super::*;
     use crate::extract::Entity;
+
+    #[test]
+    fn set_event_text_makes_ocr_text_searchable() {
+        let s = Store::open_in_memory().unwrap();
+        let ev = s.insert_event("focus", "Chrome", "Jira", "", 3000).unwrap();
+        s.set_event_text(ev, "CLAIM-482 NullPointerException in ClaimService")
+            .unwrap();
+        let hits = s.search("NullPointerException", 10).unwrap();
+        assert_eq!(hits.iter().map(|e| e.id).collect::<Vec<_>>(), vec![ev]);
+    }
 
     #[test]
     fn graph_roundtrip() {
