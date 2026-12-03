@@ -20,6 +20,7 @@ mod server;
 mod setup;
 #[cfg(feature = "tray")]
 mod shell;
+mod sso;
 mod store;
 mod team;
 mod threads;
@@ -340,6 +341,7 @@ fn main() -> Result<()> {
         }),
         config: Arc::new(std::sync::Mutex::new(saved)),
         started,
+        sso: Arc::new(sso::Ctx::from_env()),
     };
     let addr = SocketAddr::from(([127, 0, 0, 1], cfg.port));
     let url = format!("http://127.0.0.1:{}", cfg.port);

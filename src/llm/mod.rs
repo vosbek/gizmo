@@ -16,6 +16,9 @@ mod bedrock;
 mod embedded;
 mod local;
 
+#[cfg(test)]
+pub(crate) use bedrock::{LoaderHook, TEST_LOADER};
+
 #[async_trait]
 pub trait Llm: Send + Sync {
     fn name(&self) -> String;

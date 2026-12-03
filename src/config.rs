@@ -270,6 +270,15 @@ pub struct BedrockConfig {
     /// Some older models (e.g. Titan Text G1) reject system prompts in Converse.
     /// When true, the system prompt is folded into the first user message.
     pub fold_system_prompt: bool,
+    /// AWS access portal URL to sign in with from Settings (IAM Identity Center), e.g.
+    /// https://my-company.awsapps.com/start. When set, Gizmo keeps `[profile gizmo]` and
+    /// `[sso-session gizmo]` in ~/.aws/config and uses that profile.
+    pub sso_start_url: String,
+    /// Region of the access portal. Empty = the same as `region`.
+    pub sso_region: String,
+    /// The account and role (permission set) to call Bedrock with, chosen after signing in.
+    pub sso_account_id: String,
+    pub sso_role_name: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -379,6 +388,10 @@ impl Default for BedrockConfig {
                     .into(),
             embed_model: String::new(),
             fold_system_prompt: false,
+            sso_start_url: String::new(),
+            sso_region: String::new(),
+            sso_account_id: String::new(),
+            sso_role_name: String::new(),
         }
     }
 }
@@ -528,6 +541,35 @@ impl Config {
                 "llm.provider",
                 format!("Choose one of: {}.", providers().join(", ")),
             ));
+        }
+        let b = &self.llm.bedrock;
+        for (field, check) in [
+            (
+                "llm.bedrock.sso_start_url",
+                crate::sso::check_start_url(&b.sso_start_url),
+            ),
+            (
+                "llm.bedrock.sso_region",
+                crate::sso::check_region(&b.sso_region),
+            ),
+            (
+                "llm.bedrock.sso_account_id",
+                crate::sso::check_account_id(&b.sso_account_id),
+            ),
+            (
+                "llm.bedrock.sso_role_name",
+                crate::sso::check_role_name(&b.sso_role_name),
+            ),
+        ] {
+            if let Err(e) = check {
+                return Err(FieldError::new(field, e));
+            }
+        }
+        if !b.sso_start_url.trim().is_empty() {
+            // With a start URL, `region` is written into ~/.aws/config too.
+            if let Err(e) = crate::sso::check_region(&b.region) {
+                return Err(FieldError::new("llm.bedrock.region", e));
+            }
         }
         if !(90..=150).contains(&self.ui.text_scale) {
             return Err(FieldError::new(
@@ -833,6 +875,59 @@ answer = 42
         assert_eq!(field_err(&c, &Policy::default()), "hotkeys.stash_clipboard");
         c.hotkeys.stash_clipboard = String::new(); // empty disables it
         assert!(c.validate(&Policy::default()).is_ok());
+    }
+
+    #[test]
+    fn validate_rejects_bad_sso_fields() {
+        let ok = Policy::default();
+        let mut c = Config::default();
+        c.llm.bedrock.sso_start_url = "https://example.awsapps.com/start".into();
+        c.llm.bedrock.sso_region = "us-east-1".into();
+        c.llm.bedrock.sso_account_id = "123456789012".into();
+        c.llm.bedrock.sso_role_name = "Developer".into();
+        assert!(c.validate(&ok).is_ok());
+        for (set, field) in [
+            (
+                (|c| c.llm.bedrock.sso_start_url = "not a url".into()) as fn(&mut Config),
+                "llm.bedrock.sso_start_url",
+            ),
+            (
+                |c| {
+                    c.llm.bedrock.sso_start_url = "https://x.example/start
+[default]"
+                        .into()
+                },
+                "llm.bedrock.sso_start_url",
+            ),
+            (
+                |c| c.llm.bedrock.sso_region = "us east".into(),
+                "llm.bedrock.sso_region",
+            ),
+            (
+                |c| c.llm.bedrock.sso_account_id = "1234".into(),
+                "llm.bedrock.sso_account_id",
+            ),
+            (
+                |c| {
+                    c.llm.bedrock.sso_role_name = "Dev
+region = x"
+                        .into()
+                },
+                "llm.bedrock.sso_role_name",
+            ),
+            (
+                |c| {
+                    c.llm.bedrock.region = "us-east-1
+x = y"
+                        .into()
+                },
+                "llm.bedrock.region",
+            ),
+        ] {
+            let mut bad = c.clone();
+            set(&mut bad);
+            assert_eq!(bad.validate(&ok).unwrap_err().field, field);
+        }
     }
 
     #[test]

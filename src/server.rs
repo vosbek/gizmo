@@ -33,6 +33,8 @@ pub struct AppState {
     pub config: Arc<Mutex<Config>>,
     /// The config this process started with: restart fields apply only after a restart.
     pub started: Arc<Config>,
+    /// Where the AWS sign-in keeps its files (`~/.aws`), and the sign-in in progress.
+    pub sso: Arc<crate::sso::Ctx>,
 }
 
 /// How the background process quits cleanly (the tray loop sets it, so the tray icon goes away).
@@ -99,6 +101,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/settings", get(get_settings).put(put_settings))
         .route("/api/llm/key", put(put_key))
         .route("/api/llm/test", post(test_model))
+        .route("/api/llm/sso/start", post(sso_start))
+        .route("/api/llm/sso/status", get(sso_status))
+        .route("/api/llm/sso/accounts", get(sso_accounts))
+        .route("/api/llm/sso/cancel", post(sso_cancel))
         .route("/api/restart", post(restart))
         .layer(middleware::from_fn_with_state(
             state.clone(),
@@ -918,6 +924,25 @@ async fn switch_model(s: &AppState, cfg: &crate::config::LlmConfig) -> Option<St
     }
 }
 
+/// With Bedrock and an AWS access portal URL, the model uses the profile Gizmo keeps in
+/// `~/.aws/config` for its own sign-in. Returns whether that profile is in use.
+fn use_sso_profile(cfg: &mut Config) -> bool {
+    let on = cfg.llm.provider == "bedrock" && !cfg.llm.bedrock.sso_start_url.trim().is_empty();
+    if on {
+        cfg.llm.bedrock.aws_profile = crate::sso::NAME.into();
+    }
+    on
+}
+
+/// The access portal's region: its own setting, or the Bedrock region when that is empty.
+fn sso_region(b: &crate::config::BedrockConfig) -> &str {
+    if b.sso_region.trim().is_empty() {
+        &b.region
+    } else {
+        &b.sso_region
+    }
+}
+
 /// One save at a time, so the file and the in-memory config can't disagree.
 static SAVING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -928,12 +953,32 @@ struct SettingsReq {
 async fn put_settings(State(s): State<AppState>, Json(r): Json<SettingsReq>) -> Response {
     let _one = SAVING.lock().await;
     let cur = current(&s);
-    let new = match requested_config(&cur, r.config) {
+    let mut new = match requested_config(&cur, r.config) {
         Ok(c) => c,
         Err(e) => return (StatusCode::BAD_REQUEST, Json(e)).into_response(),
     };
+    let sso_profile = use_sso_profile(&mut new);
     if let Err(e) = new.validate_change(&cur, &s.info.policy) {
         return (StatusCode::BAD_REQUEST, Json(e)).into_response();
+    }
+    if sso_profile {
+        let (b, ctx) = (new.llm.bedrock.clone(), s.sso.clone());
+        let written = tokio::task::spawn_blocking(move || {
+            crate::sso::write_profile(
+                &ctx.config_file,
+                &b.sso_start_url,
+                sso_region(&b),
+                &b.sso_account_id,
+                &b.sso_role_name,
+                &b.region,
+            )
+        })
+        .await;
+        match written {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => return err(e).into_response(),
+            Err(e) => return err(e.into()).into_response(),
+        }
     }
     let path = std::path::PathBuf::from(&s.info.config_file);
     let to_save = new.clone();
@@ -1008,6 +1053,69 @@ async fn test_model(State(s): State<AppState>) -> ApiResult {
         Err(_) => out["error"] = json!("The model didn't answer in time."),
     }
     Ok(Json(out))
+}
+
+// ---------------------------------------------------------------- AWS sign-in
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct SsoStartReq {
+    /// What the Settings form shows, saved or not; empty means the saved value.
+    start_url: String,
+    sso_region: String,
+}
+/// Starts an AWS sign-in and opens the approval page in the default browser. The page polls
+/// `/api/llm/sso/status` until it is no longer "pending".
+async fn sso_start(State(s): State<AppState>, Json(r): Json<SsoStartReq>) -> Response {
+    let saved = current(&s).llm.bedrock;
+    let or_saved = |asked: String, saved: &str| {
+        if asked.trim().is_empty() {
+            saved.to_string()
+        } else {
+            asked
+        }
+    };
+    let start_url = or_saved(r.start_url, &saved.sso_start_url);
+    let region = or_saved(r.sso_region, sso_region(&saved));
+    match crate::sso::start(&s.sso, &start_url, &region).await {
+        Ok(pending) => {
+            let url = pending.verify_url.clone();
+            let opened = tokio::task::spawn_blocking(move || webbrowser::open(&url).is_ok())
+                .await
+                .unwrap_or(false);
+            let mut out = json!(pending);
+            out["opened"] = json!(opened);
+            Json(out).into_response()
+        }
+        Err(e) => field_error("llm.bedrock.sso_start_url", format!("{e:#}")),
+    }
+}
+
+async fn sso_status(State(s): State<AppState>) -> ApiResult {
+    Ok(Json(json!(crate::sso::status(&s.sso).await)))
+}
+
+/// The accounts and roles the signed-in user can pick from. Not signed in, or a session that
+/// has run out, is a 401 with a sentence to show.
+async fn sso_accounts(State(s): State<AppState>) -> ApiResult {
+    match crate::sso::accounts(&s.sso).await {
+        Ok(accounts) => Ok(Json(json!({ "accounts": accounts }))),
+        Err(e) => {
+            let message = format!("{e:#}");
+            let code = if [crate::sso::EXPIRED, crate::sso::SIGNED_OUT].contains(&message.as_str())
+            {
+                StatusCode::UNAUTHORIZED
+            } else {
+                StatusCode::BAD_GATEWAY
+            };
+            Err((code, message))
+        }
+    }
+}
+
+async fn sso_cancel(State(s): State<AppState>) -> ApiResult {
+    crate::sso::cancel(&s.sso);
+    Ok(Json(json!(crate::sso::status(&s.sso).await)))
 }
 
 /// Starts a new Gizmo that waits for this one to exit, then quits this one.
@@ -1111,21 +1219,10 @@ mod tests {
         assert!(restart_needed(&started, &c));
     }
 
-    #[tokio::test]
-    async fn saving_keeps_policy_limited_preferences_in_the_file() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("config.toml");
-        std::fs::write(&path, "[capture]\nocr = true\nretention_days = 0\n").unwrap();
-        let saved = Config::load_or_create(&path).unwrap();
-        let policy = Policy {
-            allow_ocr: false,
-            allow_team_share: true,
-            max_retention_days: 30,
-        };
-        let mut started = saved.clone();
-        started.apply(&policy);
-        let store = Store::open(&tmp.path().join("gizmo.db")).unwrap();
-        let s = AppState {
+    /// An app over `dir`: config.toml and the database in it, and `dir` as the AWS home.
+    fn state_in(dir: &std::path::Path, policy: Policy, saved: Config, started: Config) -> AppState {
+        let store = Store::open(&dir.join("gizmo.db")).unwrap();
+        AppState {
             store: store.clone(),
             assistant: Arc::new(Assistant::new(
                 store,
@@ -1139,19 +1236,118 @@ mod tests {
             info: Arc::new(Info {
                 version: "test",
                 commit: "test",
-                config_file: path.display().to_string(),
+                config_file: dir.join("config.toml").display().to_string(),
                 db_file: String::new(),
                 log_dir: String::new(),
                 policy_file: String::new(),
-                policy: policy.clone(),
-                ocr: false,
-                team_share: true,
-                retention_days: 30,
+                ocr: policy.allow_ocr,
+                team_share: policy.allow_team_share,
+                retention_days: policy.max_retention_days,
+                policy,
                 demo: false,
             }),
-            config: Arc::new(Mutex::new(saved.clone())),
+            config: Arc::new(Mutex::new(saved)),
             started: Arc::new(started),
+            sso: Arc::new(crate::sso::Ctx::at(dir)),
+        }
+    }
+
+    /// Saving Bedrock settings rebuilds the model, and building it loads the AWS config chain.
+    /// This gives that chain `home` as its home folder, so the real `~/.aws` is never read.
+    async fn put_with_aws_home(
+        s: &AppState,
+        home: &std::path::Path,
+        config: serde_json::Value,
+    ) -> Response {
+        let home = home.to_str().unwrap().to_string();
+        let env = aws_types::os_shim_internal::Env::from_slice(&[
+            ("HOME", &home),
+            ("USERPROFILE", &home),
+        ]);
+        let hook: crate::llm::LoaderHook = Arc::new(move |loader| loader.env(env.clone()));
+        let body = serde_json::from_value(json!({ "config": config })).unwrap();
+        crate::llm::TEST_LOADER
+            .scope(hook, put_settings(State(s.clone()), Json(body)))
+            .await
+    }
+
+    #[tokio::test]
+    async fn saving_bedrock_with_a_start_url_writes_the_gizmo_profile() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut saved = Config::default();
+        saved.llm.provider = "none".into();
+        saved.llm.bedrock.aws_profile = "work".into();
+        let s = state_in(tmp.path(), Policy::default(), saved.clone(), saved);
+        let aws_config = tmp.path().join(".aws").join("config");
+
+        // A start URL while another provider is chosen: saved, but ~/.aws is left alone.
+        let url = "https://example.awsapps.com/start";
+        let bedrock = json!({
+            "region": "us-west-2",
+            "sso_start_url": url,
+            "sso_account_id": "111111111111",
+            "sso_role_name": "Developer",
+        });
+        let r = put_with_aws_home(&s, tmp.path(), json!({ "llm": { "bedrock": bedrock } })).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(current(&s).llm.bedrock.aws_profile, "work");
+        assert!(!aws_config.exists());
+
+        // Choosing Bedrock: Gizmo's profile is written and becomes the one in use.
+        let r =
+            put_with_aws_home(&s, tmp.path(), json!({ "llm": { "provider": "bedrock" } })).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let back = Config::load_or_create(&tmp.path().join("config.toml")).unwrap();
+        assert_eq!(back.llm.bedrock.aws_profile, "gizmo");
+        assert_eq!(back.llm.bedrock.sso_start_url, url);
+        assert_eq!(current(&s).llm.bedrock.aws_profile, "gizmo");
+        let written = std::fs::read_to_string(&aws_config).unwrap();
+        // No SSO region given: the access portal is in the Bedrock region.
+        assert_eq!(
+            written,
+            "[sso-session gizmo]\nsso_start_url = https://example.awsapps.com/start\nsso_region = us-west-2\nsso_registration_scopes = sso:account:access\n\n[profile gizmo]\nsso_session = gizmo\nsso_account_id = 111111111111\nsso_role_name = Developer\nregion = us-west-2\n"
+        );
+        assert!(s.assistant.llm().name().starts_with("bedrock:"));
+
+        // A value that can't be a line of ~/.aws/config: 400 with the field, nothing written.
+        let bad = json!({ "llm": { "bedrock": { "sso_role_name": "Dev\nregion = x" } } });
+        let r = put_with_aws_home(&s, tmp.path(), bad).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(std::fs::read_to_string(&aws_config).unwrap(), written);
+        assert_eq!(current(&s).llm.bedrock.sso_role_name, "Developer");
+    }
+
+    #[tokio::test]
+    async fn sso_routes_report_signed_out_without_a_token() {
+        let tmp = tempfile::tempdir().unwrap();
+        let c = Config::default();
+        let s = state_in(tmp.path(), Policy::default(), c.clone(), c);
+        let Json(status) = sso_status(State(s.clone())).await.unwrap();
+        assert_eq!(status, json!({ "state": "signed_out", "renews": false }));
+        let (code, message) = sso_accounts(State(s.clone())).await.unwrap_err();
+        assert_eq!(code, StatusCode::UNAUTHORIZED);
+        assert_eq!(message, crate::sso::SIGNED_OUT);
+        // No start URL saved or given: a field error, before anything is sent anywhere.
+        let r = sso_start(State(s.clone()), Json(SsoStartReq::default())).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+        let Json(status) = sso_cancel(State(s)).await.unwrap();
+        assert_eq!(status["state"], "signed_out");
+    }
+
+    #[tokio::test]
+    async fn saving_keeps_policy_limited_preferences_in_the_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.toml");
+        std::fs::write(&path, "[capture]\nocr = true\nretention_days = 0\n").unwrap();
+        let saved = Config::load_or_create(&path).unwrap();
+        let policy = Policy {
+            allow_ocr: false,
+            allow_team_share: true,
+            max_retention_days: 30,
         };
+        let mut started = saved.clone();
+        started.apply(&policy);
+        let s = state_in(tmp.path(), policy, saved, started);
         let body = json!({ "config": { "ui": { "text_scale": 120 } } });
         let r = put_settings(
             State(s.clone()),

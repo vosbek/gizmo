@@ -51,6 +51,10 @@ arboard = "3"
 # LLM providers
 aws-config = { version = "1", features = ["behavior-version-latest"] }
 aws-sdk-bedrockruntime = "1"
+# AWS SSO sign-in (device code) and account/role listing; both are already built by aws-config.
+aws-sdk-ssooidc = "1"
+aws-sdk-sso = "1"
+sha1 = "0.10"
 aws-smithy-types = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 
@@ -93,6 +97,12 @@ windows = { version = "0.62", features = [
 
 [dev-dependencies]
 tempfile = "3"
+# Tests give the AWS config chain a made-up environment (a temp home, the mock's endpoints) and
+# clock instead of changing this process's; `test-util` is what exposes `ConfigLoader::env`.
+aws-config = { version = "1", features = ["behavior-version-latest", "test-util"] }
+aws-types = "1"
+aws-credential-types = "1"
+aws-smithy-async = "1"
 
 [profile.release]
 lto = "thin"

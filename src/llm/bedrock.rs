@@ -14,6 +14,17 @@ use aws_sdk_bedrockruntime::Client;
 use super::Llm;
 use crate::config::LlmConfig;
 
+/// Tests give the AWS config chain a made-up environment (a temp home, mock endpoints) and
+/// clock through this, instead of changing the process environment other tests share.
+#[cfg(test)]
+pub(crate) type LoaderHook = std::sync::Arc<
+    dyn Fn(aws_config::ConfigLoader) -> aws_config::ConfigLoader + Send + Sync + 'static,
+>;
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static TEST_LOADER: LoaderHook;
+}
+
 pub struct Bedrock {
     client: Client,
     chat_model: String,
@@ -28,6 +39,10 @@ impl Bedrock {
         let b = &cfg.bedrock;
         let mut loader =
             aws_config::defaults(BehaviorVersion::latest()).region(Region::new(b.region.clone()));
+        #[cfg(test)]
+        if let Ok(with) = TEST_LOADER.try_with(|f| f.clone()) {
+            loader = with(loader);
+        }
         if !b.aws_profile.is_empty() {
             loader = loader.profile_name(&b.aws_profile);
         }
@@ -85,7 +100,10 @@ impl Llm for Bedrock {
         let resp = req
             .send()
             .await
-            .map_err(|e| anyhow!("bedrock converse: {}", e.into_service_error()))?;
+            .map_err(|e| match crate::sso::sign_in_problem(&e) {
+                Some(sign_in) => anyhow!(sign_in),
+                None => anyhow!("bedrock converse: {}", e.into_service_error()),
+            })?;
         let text = resp
             .output()
             .and_then(|o| o.as_message().ok())
@@ -119,7 +137,10 @@ impl Llm for Bedrock {
             .body(Blob::new(serde_json::to_vec(&body)?))
             .send()
             .await
-            .map_err(|e| anyhow!("bedrock embed: {}", e.into_service_error()))?;
+            .map_err(|e| match crate::sso::sign_in_problem(&e) {
+                Some(sign_in) => anyhow!(sign_in),
+                None => anyhow!("bedrock embed: {}", e.into_service_error()),
+            })?;
         let v: serde_json::Value =
             serde_json::from_slice(resp.body().as_ref()).context("embed response")?;
         let emb = v["embedding"]
