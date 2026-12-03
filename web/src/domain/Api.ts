@@ -131,6 +131,34 @@ export const RelatedResponse = Schema.Struct({
 })
 export type RelatedResponse = typeof RelatedResponse.Type
 
+// GET /api/graph/map: a subject's two-hop neighbourhood, for the transit map. Shapes match
+// src/graph/Transit.ts (GraphMap); captures are evidence, keyed by id.
+export const GraphMapNode = Schema.Struct({ id: Schema.String, kind: Schema.String, label: Schema.String, ref: NodeRef })
+export const GraphMapEdge = Schema.Struct({
+  from: Schema.String,
+  to: Schema.String,
+  rel: Schema.String,
+  heading: Schema.String,
+  count: Schema.Number,
+  last: Schema.Number,
+  evidence: Schema.Array(Schema.String),
+  derived: Schema.Boolean
+})
+export const GraphMapCapture = Schema.Struct({
+  id: Schema.Number,
+  ts: Schema.Number,
+  kind: Schema.String,
+  app: Schema.String,
+  title: Schema.String
+})
+export const GraphMap = Schema.Struct({
+  start: Schema.String,
+  nodes: Schema.Array(GraphMapNode),
+  edges: Schema.Array(GraphMapEdge),
+  captures: Schema.Record(Schema.String, GraphMapCapture)
+})
+export type GraphMap = typeof GraphMap.Type
+
 // Which subject to ask about: exactly one field is set.
 export const SubjectArgs = Schema.Struct({
   node: Schema.NullOr(Schema.Number),

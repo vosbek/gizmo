@@ -7,6 +7,7 @@ import {
   GizmoEvent,
   EventsTag,
   FocusStats,
+  GraphMap,
   Handover,
   ModelTag,
   RelatedResponse,
@@ -86,6 +87,25 @@ export class GetRelated extends Query.Service<GetRelated>()("gizmo/GetRelated", 
       }&limit=25`
     )
   )
+}
+
+const subjectQuery = ({ commit, name, node, thread }: SubjectArgs): string =>
+  node !== null
+    ? `node=${node}`
+    : thread !== null
+    ? `thread=${thread}`
+    : commit !== null
+    ? `commit=${encodeURIComponent(commit)}`
+    : `name=${encodeURIComponent(name ?? "")}`
+
+export class GetGraphMap extends Query.Service<GetGraphMap>()("gizmo/GetGraphMap", {
+  args: SubjectArgs.fields,
+  success: GraphMap,
+  error: ApiError,
+  staleTime: "30 seconds",
+  tags: [EventsTag]
+}) {
+  static readonly layer = this.toLayer((subject) => getJson<GraphMap>(`/api/graph/map?${subjectQuery(subject)}`))
 }
 
 export class SearchCaptures extends Query.Service<SearchCaptures>()("gizmo/SearchCaptures", {
