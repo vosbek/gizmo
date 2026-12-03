@@ -24,6 +24,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "signal", "io-std", "io-util"] }
 toml = "0.9"
+# Saving config.toml keeps the user's comments and keys Gizmo doesn't know.
+toml_edit = "0.25"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
@@ -49,6 +51,10 @@ arboard = "3"
 # LLM providers
 aws-config = { version = "1", features = ["behavior-version-latest"] }
 aws-sdk-bedrockruntime = "1"
+# AWS SSO sign-in (device code) and account/role listing; both are already built by aws-config.
+aws-sdk-ssooidc = "1"
+aws-sdk-sso = "1"
+sha1 = "0.10"
 aws-smithy-types = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 
@@ -69,10 +75,34 @@ windows-sys = { version = "0.59", features = [
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_System_SystemInformation",
   "Win32_System_Console",
+  "Win32_System_DataExchange",
+  "Win32_System_Registry",
+  "Win32_Security_Credentials",
+  "Win32_System_Threading",
+] }
+
+# WinRT OCR (Windows.Media.Ocr) and the GDI screen copy it reads from. Same version wry already pulls in.
+windows = { version = "0.62", features = [
+  "Foundation",
+  "Foundation_Collections",
+  "Graphics_Imaging",
+  "Media_Ocr",
+  "Security_Cryptography",
+  "Storage_Streams",
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_UI_HiDpi",
+  "Win32_UI_WindowsAndMessaging",
 ] }
 
 [dev-dependencies]
 tempfile = "3"
+# Tests give the AWS config chain a made-up environment (a temp home, the mock's endpoints) and
+# clock instead of changing this process's; `test-util` is what exposes `ConfigLoader::env`.
+aws-config = { version = "1", features = ["behavior-version-latest", "test-util"] }
+aws-types = "1"
+aws-credential-types = "1"
+aws-smithy-async = "1"
 
 [profile.release]
 lto = "thin"

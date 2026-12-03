@@ -12,11 +12,14 @@ Rust backend (`src/`) + Effect UI frontend (`web/`) embedded into one Windows ex
 - The background runtime is capped at 2 workers and 4 blocking threads. CLI subcommands use a
   current-thread runtime. Don't raise these without a measured reason (CI prints a memory table).
 - Never call a model on capture paths. Models are called only from explicit user actions.
+- Screen OCR (`src/ocr.rs`) is on-device Windows OCR in a `gizmo ocr` child process, never in the
+  background process. Redact OCR text before capping it; never store the screenshot.
 - Everything stored passes through `Redactor` first.
 
 ## Context engine (src/code, src/agent.rs)
 - `parse.rs` queries are per language; every language has a test in `parse::tests`. Add a test before adding a language.
 - Pack ranking lives in `pack.rs::build`; `pack::tests` builds a real temp git repo. Keep every pack item's `reasons` non-empty.
+- Relations live in `src/graph.rs` as named queries over fact tables (no stored edges). Add a relation there with a test in `graph::tests`; every `Related` row needs non-empty `evidence`.
 - Hooks must never block an agent: `agent-hook` exits 0 and prints nothing on any failure.
 - Claude Code and Codex read `hookSpecificOutput.additionalContext`; Copilot reads top-level `additionalContext`.
 

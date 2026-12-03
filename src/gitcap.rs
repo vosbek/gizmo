@@ -1,6 +1,7 @@
 //! Git integration.
-//!   gizmo hook install   add a post-commit hook to the repo in the current directory
-//!   gizmo commit         (called by the hook) send HEAD's commit to the running Gizmo
+//!   gizmo hook install git   add post-commit and pre-push hooks to the repo in the current directory
+//!   gizmo commit         (post-commit) send HEAD's commit to the running Gizmo
+//!   gizmo team-push      (pre-push) publish this branch's thread handover to the team (team.rs)
 //!
 //! Commits become first-class graph events: repo ↔ files ↔ tickets ↔ branch,
 //! which is the strongest signal Gizmo gets about what you actually shipped.
@@ -33,7 +34,7 @@ pub async fn send_head(port: u16) -> Result<()> {
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or(top.clone())
     });
-    let sha = git(&["rev-parse", "--short", "HEAD"])?;
+    let sha = git(&["rev-parse", "HEAD"])?;
     let branch = git(&["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_default();
     let subject = git(&["log", "-1", "--pretty=%s"])?;
     let body = git(&["log", "-1", "--pretty=%b"]).unwrap_or_default();
@@ -80,31 +81,47 @@ fn remote_name() -> Option<String> {
     Some(format!("{owner}/{name}"))
 }
 
-pub fn install_hook() -> Result<()> {
-    let hooks = PathBuf::from(git(&["rev-parse", "--git-path", "hooks"])?);
-    std::fs::create_dir_all(&hooks)?;
-    let hook = hooks.join("post-commit");
-    let exe = std::env::current_exe()?
-        .to_string_lossy()
-        .replace('\\', "/");
-    let line = format!("\"{exe}\" commit >/dev/null 2>&1 &  # gizmo");
-
-    let existing = std::fs::read_to_string(&hook).unwrap_or_default();
-    if existing.contains("# gizmo") {
-        println!("Gizmo hook already installed in {}", hook.display());
+/// Called by the pre-push hook: write this branch's handover and push it to `remote`.
+pub async fn team_push(port: u16, remote: &str) -> Result<()> {
+    let root = PathBuf::from(git(&["rev-parse", "--show-toplevel"])?);
+    let branch = git(&["rev-parse", "--abbrev-ref", "HEAD"])?;
+    // Same repo name agent hooks anchor threads on (threads::branch_at).
+    let repo = root
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let author = crate::team::author(&root);
+    let v = crate::mcp::Client::new(port)
+        .post(
+            "/api/team/handover",
+            json!({ "repo": repo, "branch": branch, "author": author }),
+        )
+        .await?;
+    if v.is_null() {
         return Ok(());
     }
-    let content = if existing.is_empty() {
-        format!("#!/bin/sh\n{line}\n")
-    } else {
-        format!("{}\n{line}\n", existing.trim_end())
-    };
-    std::fs::write(&hook, content)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))?;
-    }
-    println!("Installed {}", hook.display());
+    let h: crate::team::Handover = serde_json::from_value(v)?;
+    let name = crate::team::publish(&root, &h)?;
+    crate::team::push(&root, remote, &name)
+}
+
+pub fn install_hook() -> Result<()> {
+    let root = PathBuf::from(git(&["rev-parse", "--show-toplevel"])?);
+    let r = crate::setup::install_repo(&root)?;
+    println!(
+        "{}: commit hook {}, push hook {}, team fetch {}",
+        r.name,
+        on(r.commit),
+        on(r.push),
+        if r.fetch { "on" } else { "off (no origin)" }
+    );
     Ok(())
+}
+
+fn on(b: bool) -> &'static str {
+    if b {
+        "on"
+    } else {
+        "off"
+    }
 }

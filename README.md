@@ -1,343 +1,259 @@
+<div align="center">
+
+<img src="docs/logo.svg" width="72" height="72" alt="Gizmo">
+
 # Gizmo
 
-An always-on Rust companion for your Windows workstation. It quietly records what you work on
-(the window in front, what you copy, what you commit, notes you paste in), builds a local
-knowledge graph from it, and gives you one place to pick up where you left off, ask about your
-own history, and run code actions on whatever you paste.
+**Your work, remembered. Your coding agent, briefed.**
 
-It is also a **personal context engine** for coding agents. Gizmo indexes the repos you work in,
-joins that code to what you've been doing (errors you hit, commits, decisions, attention), and
-hands Claude Code, GitHub Copilot and Codex CLI a ranked, budgeted context pack on every prompt,
-then measures whether the files the agent edited were in it.
+A small, local Windows companion that remembers what you worked on, across the editor, Teams,
+Outlook, Jira and the browser, and hands your coding agent the context it would otherwise ask you for.
 
-One `gizmo.exe`. One SQLite file. A tray icon and a native window. The UI is built with [Effect UI](https://ui.effect.website).
-Nothing leaves the machine unless you click an AI action.
+[![Build](https://img.shields.io/github/actions/workflow/status/vosbek/gizmo/build.yml?branch=main&label=build&style=flat-square)](https://github.com/vosbek/gizmo/actions/workflows/build.yml)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-1c57a5?style=flat-square&logo=windows)](#requirements)
+[![Rust](https://img.shields.io/badge/built%20with-Rust-15191f?style=flat-square&logo=rust)](https://www.rust-lang.org)
+[![License](https://img.shields.io/badge/license-MIT-1c57a5?style=flat-square)](LICENSE)
+<br>
+[![Claude Code](https://img.shields.io/badge/Claude%20Code-supported-0d2f63?style=flat-square)](#works-with-your-agent)
+[![GitHub Copilot](https://img.shields.io/badge/GitHub%20Copilot-supported-0d2f63?style=flat-square&logo=githubcopilot)](#works-with-your-agent)
+[![Codex CLI](https://img.shields.io/badge/Codex%20CLI-supported-0d2f63?style=flat-square)](#works-with-your-agent)
+[![MCP](https://img.shields.io/badge/MCP-server-0d2f63?style=flat-square)](docs/guide.md#mcp-tools)
+[![Local first](https://img.shields.io/badge/data-stays%20on%20your%20machine-5a6370?style=flat-square)](#private-by-design)
 
-![Today](docs/today.png)
+[Quick start](#quick-start) · [Features](#features) · [How it works](#how-it-works) · [User guide](docs/guide.md) · [Internals](docs/how-it-works.md)
 
-## Morning install
+</div>
 
-1. **Get the exe.** Push this repo to GitHub: the `build` workflow tests and builds `gizmo.exe`
-   and `gizmo-embedded.exe` on `windows-latest` (Actions → latest run → `gizmo-windows`
-   artifact). Tag `v0.1.0` to attach them to a release. Or build locally with
-   `cargo build --release` (rustup + VS Build Tools "Desktop development with C++").
-2. **Look around with fake data first:** `gizmo.exe --demo --open`. That uses a separate
-   database seeded with two fictional days, with capture off. Click through every page.
-3. **Point it at a model.** Run `gizmo.exe --paths`, open the `config.toml` it prints, and set
-   `[llm]` (see [Models](#models)). With no model, capture, the timeline, graph and search still work.
-4. **Run it for real:** `gizmo.exe --open`, then `gizmo.exe --install-autostart` so it starts at login.
-5. **Connect your coding agents:** `gizmo.exe hook install-agents` writes hooks for Claude Code,
-   Codex CLI and Copilot (your user settings; add `--project` for repo-level files you can commit).
-   Optionally also `claude mcp add gizmo -- "C:\path\to\gizmo.exe" mcp` for the on-demand tools.
-6. **Capture commits:** in each repo you care about, `gizmo.exe hook install`.
-7. **Generate the art** (optional): `cd web && pnpm install && pnpm art && pnpm build`, then rebuild the exe.
-   See [Art](#art).
+![Gizmo's Today page: where you left off yesterday, today's focus, and the timeline](docs/today.png)
 
-`Ctrl+Alt+Space` opens Gizmo from anywhere. `Ctrl+Alt+K` stashes the clipboard as a pinned note.
-Both are configurable under `[hotkeys]` and chosen to avoid VS Code, IntelliJ and Office bindings.
+## Your agent starts every task cold
 
-## What's in it
+You spent yesterday chasing a retry bug: a Jira ticket, a Teams thread with the on-call engineer,
+a stack trace you copied, two files you changed and a commit. This morning you open your coding
+agent and start again from zero: paste the trace, name the files, explain the decision.
 
-| Page | What it does |
+Gizmo remembers all of it as you work, on your machine, and puts the part that matters in front of
+your agent on every prompt. It also tells you where you left off, before you've opened anything.
+
+## Features
+
+### Pick up where you left off
+**Today** opens with your last working day: the threads you touched, your final moves, and a
+**Brief me** button for "where you were, open loops, first three things to do". Work is grouped
+into **threads**, one per ticket or branch, without you filing anything.
+
+### Context on every prompt, with any agent
+When you ask your agent something, Gizmo hands it a ranked, budgeted **context pack**: the methods,
+stack traces, decisions, notes and commits that matter for the task, each with the reason it was
+picked. Claude Code, GitHub Copilot and Codex CLI all get the same pack, so you can switch agents
+mid-task and lose nothing.
+
+### See how your work connects
+**Graph** shows what any ticket, file, document, conversation or person is related to, and the
+capture or commit that proves each link. Your agent reads the same relations through MCP.
+
+![Graph page for ticket CLM-482: the commits, files, pages and conversations linked to it](docs/graph.png)
+
+### Know whether it helps
+Gizmo records whether the files your agent edited were in the pack it was given. **Context** shows
+that hit rate per agent: evidence, not a feeling.
+
+### Private by design
+Everything stays in one SQLite file on your machine. Text is redacted before it's stored (keys,
+tokens, card and social security numbers, your own patterns). No keystrokes, no stored
+screenshots, no service connectors. A model is called only when you click, and admins can lock
+settings with a policy file.
+
+### Light enough to forget
+About 20 MB in the background, two worker threads, no web engine, no model calls while capturing.
+The window is a separate process that gives its memory back when you close it. CI measures the
+footprint on every build.
+
+## Works with your agent
+
+Coding agents share one pattern: they run a hook command at session start, on each prompt and
+after each edit, and they can call MCP tools. Gizmo plugs into exactly those points, with one hook
+handler and one MCP server, so no agent is preferred.
+
+| Agent | Context on each prompt | Edits measured | MCP tools |
+|---|---|---|---|
+| **Claude Code** | yes | yes | yes |
+| **GitHub Copilot** (VS Code agent mode, Copilot CLI) | yes | yes | yes |
+| **Codex CLI** | yes | yes | yes |
+| Any other agent with hooks or MCP | yes, with [`gizmo agent-hook`](docs/guide.md#hooks-install-and-remove) | yes | yes |
+
+Install the hooks for yourself (every repo) or for one repo, and remove them the same way:
+
+```powershell
+gizmo hook install agents          # for you, in every repo
+gizmo hook install agents --repo   # only the repo you're in
+gizmo hook remove agents [--repo]  # take them out again
+```
+
+## Quick start
+
+### Requirements
+
+Windows 10 or 11 with the WebView2 runtime (built into Windows 11 and installed with Edge). Nothing
+else: no installer, no runtime, no admin rights.
+
+### 1. Get Gizmo
+
+Download `gizmo.exe` from the [latest release](https://github.com/vosbek/gizmo/releases/latest)
+(or [build it yourself](docs/development.md#building-from-source)) and put it somewhere it can stay:
+
+```powershell
+mkdir $env:LOCALAPPDATA\Programs\Gizmo
+move gizmo.exe $env:LOCALAPPDATA\Programs\Gizmo\
+cd $env:LOCALAPPDATA\Programs\Gizmo
+```
+
+The exe isn't code-signed yet, so Windows SmartScreen asks the first time: **More info → Run anyway**.
+
+### 2. Try it on sample data
+
+```powershell
+.\gizmo.exe --demo --open
+```
+
+A separate database with two fictional days and capture turned off. Click through the pages; on
+**Graph**, search `CLM-482`.
+
+### 3. Run it for real
+
+```powershell
+.\gizmo.exe --open                # starts in the tray and opens the window
+.\gizmo.exe --install-autostart   # start at sign-in
+```
+
+Gizmo lives in the tray. `Ctrl+Alt+Space` opens it from anywhere; `Ctrl+Alt+K` saves the clipboard
+as a pinned note. The first-run notice says exactly what is captured.
+
+### 4. Connect your agents
+
+On the **Context** page, click **Install hooks everywhere**, or:
+
+```powershell
+.\gizmo.exe hook install all      # agents for you, plus commit hooks in every repo Gizmo knows
+```
+
+Then use Claude Code, Copilot or Codex as usual. To add Gizmo's MCP tools to Claude Code:
+`claude mcp add gizmo -- "%LOCALAPPDATA%\Programs\Gizmo\gizmo.exe" mcp`.
+
+### 5. Connect a model (optional)
+
+Workbench actions, Ask and **Brief me** use a model. Open **Settings** (the gear, or `Ctrl+,`) →
+**Model**: paste a Claude API key (kept in Windows Credential Manager), or sign in with AWS SSO for
+Amazon Bedrock. Capture, the timeline, graph, search and agent context all work without one.
+
+**Upgrade:** quit from the tray, replace `gizmo.exe`, start it again. Your data and settings stay.
+**Uninstall:** `gizmo hook remove all`, turn off *Start at sign-in* in Settings (and *Delete my
+data* if you want), quit, delete the exe.
+
+## How it works
+
+```mermaid
+%%{init: {"theme": "base", "themeVariables": {"primaryColor": "#e8eff9", "primaryBorderColor": "#1c57a5", "primaryTextColor": "#15191f", "lineColor": "#5a6370", "secondaryColor": "#f3f5f8", "tertiaryColor": "#ffffff", "clusterBkg": "#f3f5f8", "clusterBorder": "#d8dde4"}}}%%
+flowchart TB
+  day["Your workday<br/>windows in front and the text in them,<br/>what you copy, notes you stash,<br/>commits, agent prompts and edits"]
+  subgraph gz["Gizmo, on your machine"]
+    R["Redact"] --> S[("One SQLite file")]
+    S --> WG["Work graph<br/>threads, tickets, files, people"]
+    S --> CI["Code index<br/>symbols, calls, co-change"]
+  end
+  subgraph out["What you get"]
+    UI["You: Today, Threads,<br/>Ask, Graph, Search"]
+    PK["Context pack for your agent<br/>ranked, budgeted, with reasons"]
+    HR["Hit rate: was the edited<br/>file in the pack?"]
+  end
+  day --> gz
+  WG --> UI
+  WG --> PK
+  CI --> PK
+  PK -- "agent edits" --> HR
+```
+
+One `gizmo.exe` plays every role. The background process lives in the tray, captures, and answers
+on a local address that only your machine can reach. The window, your agent's hook, the MCP
+server and the git hooks are short-lived copies of the same exe that talk to it there.
+
+```mermaid
+%%{init: {"theme": "base", "themeVariables": {"primaryColor": "#e8eff9", "primaryBorderColor": "#1c57a5", "primaryTextColor": "#15191f", "lineColor": "#5a6370", "secondaryColor": "#f3f5f8", "tertiaryColor": "#ffffff", "clusterBkg": "#f3f5f8", "clusterBorder": "#d8dde4"}}}%%
+flowchart LR
+  subgraph helpers["Short-lived copies of gizmo.exe"]
+    direction TB
+    WIN["gizmo window<br/>native WebView2 window,<br/>exits on close"]
+    HOOK["gizmo agent-hook<br/>run by your agent"]
+    MCP["gizmo mcp<br/>agent tools on demand"]
+    GIT["gizmo commit, team-push<br/>run by git hooks"]
+  end
+  subgraph bg["gizmo.exe in the background, about 20 MB"]
+    direction TB
+    T["Tray icon and hotkeys"]
+    API["Local API, 127.0.0.1 only"]
+    CAP["Capture loop, every 1.5 s<br/>window, clipboard, idle"]
+    DB[("SQLite: captures, graph,<br/>code index, search")]
+    API <--> DB
+    CAP --> DB
+  end
+  OCR["gizmo ocr<br/>on-device Windows OCR,<br/>exits after each read"]
+  LLM[("Model: Claude API,<br/>Bedrock or local")]
+  WIN <--> API
+  HOOK <--> API
+  MCP <--> API
+  GIT --> API
+  CAP -- "starts" --> OCR
+  API -. "on click" .-> LLM
+```
+
+What happens on one prompt:
+
+```mermaid
+%%{init: {"theme": "base", "themeVariables": {"primaryColor": "#e8eff9", "primaryBorderColor": "#1c57a5", "primaryTextColor": "#15191f", "lineColor": "#5a6370", "secondaryColor": "#f3f5f8", "tertiaryColor": "#ffffff", "clusterBkg": "#f3f5f8", "clusterBorder": "#d8dde4"}}}%%
+sequenceDiagram
+  autonumber
+  actor You
+  participant Agent as Claude Code, Copilot or Codex
+  participant Hook as gizmo agent-hook
+  participant Gizmo as Gizmo (127.0.0.1)
+  You->>Agent: fix the retry bug in claims-intake-api
+  Agent->>Hook: prompt submitted (hook JSON on stdin)
+  Hook->>Gizmo: the event
+  Gizmo->>Gizmo: rank code and history for the task
+  Gizmo-->>Hook: context pack, about 1,800 tokens
+  Hook-->>Agent: additionalContext
+  Agent->>Agent: works with the pack in view
+  Agent->>Hook: file edited
+  Hook->>Gizmo: record the edit, and whether it was in the pack
+  Note over Hook,Gizmo: If Gizmo isn't running the hook prints nothing<br/>and the agent carries on as usual.
+```
+
+More in [How Gizmo works](docs/how-it-works.md): the work graph, threads, team handovers and the
+context engine.
+
+## Documentation
+
+| | |
 |---|---|
-| **Today** | Greets you with *where you left off*: your last working day's top threads, its final moves, and a **Brief me** button that writes "where you were, open loops, first three things to do". Below that: today's focus line (active time, app switches per hour, time in Teams/Outlook, longest deep-work run and where), a ribbon of the day colored by building / meetings / everything else, minutes per app, **Write my standup**, and the timeline. |
-| **Workbench** | Paste anything. Save it as a note, or run Explain / Review / Write tests / Diagnose / Refactor / Summarize / Commit message / Jira story. It recognizes stack traces, diffs and code and suggests the action (`Ctrl+Enter` runs it). Actions get what you had open in the last 30 minutes as context. It offers your latest clipboard capture with one click. Saved notes can be enriched with AI-extracted topics, people, systems and decisions. |
-| **Ask** | Questions over your own history, answered from what was captured, with citations you can open. |
-| **Context** | The context engine: indexed repos, a "Build a pack" box that shows exactly what an agent would receive for a task, recent packs, and **Is it helping?**: packs served, and what share of the files agents edited were in a pack first, per agent. |
-| **Graph** | A live force layout of repos, files, tickets, PRs, errors, Teams/Outlook threads, pages and topics. Size is minutes of attention. Click a node for neighbors and recent mentions, then **Ask Gizmo about this**. Drag to rearrange. |
-| **Search** | Full text over every capture, plus matching graph nodes. `#123` opens one capture. |
+| [User guide](docs/guide.md) | Pages, Settings, hooks per user or repo, MCP tools, models (Claude API, Bedrock SSO, local), privacy and admin policy, the command line |
+| [How Gizmo works](docs/how-it-works.md) | The work graph, threads, team threads over git, the context engine, staying light |
+| [Developing Gizmo](docs/development.md) | Building, the Effect UI front end, generated art, tests |
+| In the app | **Help** (`?` or F1) has a walkthrough and FAQ |
 
-Everything links: a thread chip on Today opens it in the Graph, a node asks a question,
-a citation opens the capture, and **Open** on any row drops it into the Workbench.
-Pages keep their state when you switch tabs (`Alt+1`…`Alt+5`).
+## Roadmap
 
-![Graph](docs/graph.png)
+- **Exact cross-references** with SCIP indexes where a repo can produce one.
+- **A ranking that learns** from the hit-rate data: weight the signals that predicted real edits.
+- **Team context**: a shared code index as one more source.
+- **Weekly retro**: seven days of focus and trends per repo.
+- **Better sources**: the browser's address via UI Automation, from the screen and never a service API.
+- **Nudges**: a heads-up after 30 context switches in an hour, or when today's commit touches yesterday's open error.
 
-### How the graph is built
+## Contributing
 
-Every capture runs a cheap, deterministic extractor (no model):
+Issues and pull requests are welcome. See [Developing Gizmo](docs/development.md);
+`node scripts/verify.mjs` runs the same checks as CI.
 
-- **Window titles**: VS Code/Cursor (`file - repo - …`), JetBrains, Visual Studio, Teams chats and
-  meetings, Outlook subjects, browser page titles.
-- **Text**: Jira-style keys, GitHub repos/PRs/issues, URLs to domains, Windows paths, source file
-  names, error signatures (`NullPointerException`, `error[E0308]`, `ORA-00942`, HTTP 4xx/5xx).
-- **Commits** (via the hook): repo, branch, files and any ticket keys in branch, subject or body.
+## License
 
-Edges are `co_occurs` (seen together), `followed_by` (you moved from A to B), and `mentions` (a clip
-tied to where you copied it). A repo from git (`acme/claims-api`) and from a VS Code title
-(`claims-api`) are the same node.
-
-## Context engine
-
-```
- activity (windows, clips, notes, commits)      code index (tree-sitter, per repo)
-                 │                                         │
-                 └──────── join ───────────────────────────┘
-   stack frames → exact methods · commit hunks → changed methods · files ↔ attention
-                                   │
-                              rank for a task
-   named in task · in a stack trace · matching history · recent focus · git co-change · calls
-                                   │
-                     context pack (budgeted, every item with "why")
-                                   │
-         hooks on every prompt ── Claude Code · Copilot · Codex CLI ── MCP on demand
-                                   │
-               agent edits recorded → "was it in the pack?" → hit rate
-```
-
-**Code index.** Java, C#, TypeScript/TSX, JavaScript, Python, Go and Rust are parsed with
-tree-sitter into classes, methods and functions (with signatures and line ranges) and call sites.
-Repos are discovered automatically: when an agent hook fires in a folder, or a commit hook runs,
-Gizmo registers that repo and indexes it in the background (incremental by mtime, respects
-`.gitignore`). `gizmo index <path>` or the Context page adds one by hand. Git history is mined for
-files that change together.
-
-**The join.** A stack trace in a clip or note (`at ClaimService.load(ClaimService.java:88)`,
-Python, C#, JS/TS, Go and Rust frame shapes) resolves to the exact method. A commit's diff hunks
-resolve to the methods it changed. So a ticket links to commits, and through them to real code.
-
-**Ranking.** For a task, candidates are scored by: what the task names (identifiers, files,
-tickets, errors), stack traces in matching captures, notes/clips/commits that match, recent
-attention (decays over ~12h), git co-change with the seeds, and callers/callees (name-resolved,
-so approximate; SCIP import is the planned upgrade). The pack includes full code for the top
-methods, signatures for the next ones, related history, and a one-line reason for every item.
-
-**Hooks.** `gizmo agent-hook <agent> <event>` is the single handler all three tools call:
-
-| Tool | Installed to | On session start | On each prompt | After an edit |
-|---|---|---|---|---|
-| Claude Code | `~/.claude/settings.json` | primer pack (~700 tokens) | task pack (`prompt_budget_tokens`, default 1800) | records the file |
-| Codex CLI | `~/.codex/hooks.json` (+ MCP in `config.toml`) | same | same | records `apply_patch` files |
-| Copilot (VS Code agent, CLI) | `~/.copilot/hooks/gizmo.json` | same | same (where Copilot honors it) | records the file |
-
-Hooks time out after 10 seconds and print nothing if Gizmo isn't running, so they never block an
-agent. Re-running the installer updates the exe path and leaves your other hooks alone; the first
-run backs up the original file as `*.gizmo-bak`.
-
-**Is it helping?** Every pack records the files it contained; every agent edit records whether
-that file was in a pack earlier in the same session. The Context page reports the hit rate per
-agent. That's the evidence for whether personal context improves agent work.
-
-### Claude Code integration (MCP)
-
-`gizmo.exe mcp` is a stdio MCP server that talks to the running Gizmo. Tools:
-
-| Tool | Use |
-|---|---|
-| `gizmo_context` | A ranked context pack for a task, with code and reasons |
-| `gizmo_recent_context` | What the user's been doing for the last N hours: focus stats, most-touched entities, timeline with clips and notes |
-| `gizmo_search` | Full-text search over everything captured |
-| `gizmo_entity` | Everything connected to a repo, file, ticket, error or person |
-| `gizmo_save_note` | Log a decision or session summary into the timeline (only when asked) |
-
-So "fix the error I hit in claims-intake-api this morning" works without pasting anything.
-
-## Models
-
-Pick one with `[llm] provider = "..."`. Switching is a config change.
-
-### Bedrock via an application inference profile (`bedrock`)
-
-The AIP ARN goes where a model ID would, costs are tagged to the profile, and the profile can be
-repointed without touching the app.
-
-```powershell
-aws bedrock create-inference-profile `
-  --inference-profile-name gizmo-$env:USERNAME `
-  --model-source '{"copyFrom":"arn:aws:bedrock:us-east-1::foundation-model/<model-id>"}' `
-  --tags '[{"key":"app","value":"gizmo"},{"key":"team","value":"devxp"}]'
-```
-
-```toml
-[llm]
-provider = "bedrock"
-
-[llm.bedrock]
-region = "us-east-1"
-aws_profile = "your-sso-profile"   # empty = default credential chain
-chat_model = "arn:aws:bedrock:us-east-1:<acct>:application-inference-profile/<id>"
-embed_model = ""                   # optional: Titan Text Embeddings V2 (ID or AIP) for semantic recall
-fold_system_prompt = false         # true for models that reject system prompts in Converse (Titan Text G1)
-```
-
-IAM needs `bedrock:InvokeModel` on the profile and its underlying model.
-
-On Titan: Titan Text G1 is small-context and older. It's fine for digests and tagging, weak for
-code review, and it needs `fold_system_prompt = true`. Check `modelLifecycle` for it in your region
-before standardizing on it. **Titan Text Embeddings V2** is the Titan model worth using here: set
-`embed_model` and Ask adds semantic matches to keyword search. Use a stronger chat model (Nova or a
-Claude Haiku AIP) for the Workbench actions.
-
-### Local OpenAI-compatible server (`local`)
-
-llama.cpp `llama-server`, Ollama, Foundry Local or LM Studio on localhost. Calls to localhost bypass
-any corporate proxy settings.
-
-```toml
-[llm]
-provider = "local"
-[llm.local]
-base_url = "http://127.0.0.1:8080/v1"
-model = "qwen2.5-coder-1.5b-instruct"
-```
-
-### Embedded in Rust (`embedded`)
-
-The model runs inside the exe via [candle](https://github.com/huggingface/candle): no Python, no
-sidecar. It loads on first use and runs on CPU. Use `gizmo-embedded.exe` from CI, or
-`cargo build --release --features embedded`.
-
-```toml
-[llm]
-provider = "embedded"
-max_tokens = 600
-[llm.embedded]
-gguf_path = "C:\\models\\qwen2.5-1.5b-instruct-q4_k_m.gguf"
-tokenizer_path = "C:\\models\\qwen2.5-1.5b-instruct\\tokenizer.json"
-```
-
-Qwen2.5 Instruct GGUFs: 0.5B is instant but limited, 1.5B is the sweet spot on a laptop CPU, 3B if
-you can wait. Good for briefs, digests and tagging. Keep Review and Tests on Bedrock.
-
-## Art
-
-The UI's illustrations are generated with **Codex CLI's built-in `$imagegen`**. Every art slot (the
-Today hero for morning, afternoon and evening; the Workbench and Context headers; empty states) has
-a prompt in `web/src/art/prompts.json`, all sharing one style: ink line and gray wash on white
-paper with a single Nationwide-blue accent, no text.
-
-```powershell
-npm i -g @openai/codex; codex login      # once
-cd web
-pnpm art                  # generate every slot that has no image yet (~1 min each)
-pnpm art today-morning    # regenerate one slot
-pnpm build                # bake the images into ui/dist/index.html, then cargo build
-```
-
-Images land in `web/src/art/generated/` and are inlined into the single HTML file the exe embeds.
-Until a slot has an image, it draws generative art with Effect UI's Canvas instead: a drafted
-gear train built from your real work, one gear per thread, sized by attention, on a faint
-drafting grid. On Today, the train is yesterday's work, so it changes every day and needs no network.
-
-## Privacy and governance
-
-Conservative defaults, because this is a workstation monitor at an insurer:
-
-- **No keystrokes, no screenshots.** It reads the foreground window title and process, clipboard
-  text (≤ 20k chars), the idle timer, and commits you opt in per repo.
-- **Excluded apps and titles** (password managers, lock screen, credential prompts, InPrivate/incognito)
-  are never recorded. Add yours in `[privacy]`.
-- **Redaction before storage**: SSNs, card-like numbers, AWS keys, JWTs, `password=`/`token=` pairs.
-  Add patterns for policy or claim numbers.
-- **Models are called only when you click.** `auto_enrich = false`.
-- **Local-only API** on `127.0.0.1` with a Host-header check (blocks DNS rebinding) and JSON-only
-  POSTs, which other websites can't send without a CORS preflight Gizmo never answers.
-- **Pause** from the header switch or the tray. Delete any capture from any list.
-- **Code stays local.** The index stores symbol names, signatures and line ranges in the local
-  SQLite file; code bodies are read from disk only when a pack is built, and only go to the agent
-  you are already using in that repo.
-
-Run clipboard capture past InfoSec before sharing Gizmo beyond yourself.
-
-## Architecture
-
-### Staying light
-
-Gizmo runs all day, so the background process does as little as it can:
-
-- **No web engine in the background.** The tray, hotkeys, capture loop and API are one small
-  process. The UI opens in a native window (Windows' built-in WebView2) that runs as a *separate*
-  process from the same exe. Closing the window ends that process and returns its memory.
-- **Two worker threads.** The async runtime is capped at 2 workers and 4 blocking threads.
-- **No model calls while capturing.** Capture is a title/clipboard poll every 1.5s plus regex
-  extraction. Models run only when you ask for something.
-- **Measured, not claimed.** Every CI run on `windows-latest` starts `gizmo.exe --demo`, opens and
-  closes the window, and writes background working set, private bytes, thread count and window
-  memory to the run summary.
-
-
-```
-┌──────────────────────────── gizmo.exe ─────────────────────────────┐
-│ capture thread (1.5s)            tokio runtime                     │
-│  window · clipboard · idle        axum on 127.0.0.1:7878            │
-│  redact → extract → graph          ├─ UI (Effect UI, embedded)     │
-│                │                   ├─ JSON API                     │
-│                ▼                   └─ LLM: Bedrock · local · candle│
-│   SQLite (WAL): events · nodes · edges · FTS5 · embeddings         │
-│ main thread: tray + global hotkeys (tao event loop)                │
-└────────────────────────────────────────────────────────────────────┘
-  gizmo window        the UI: a native window (WebView2 via wry), its own
-                      process, started from the tray or hotkey, gone on close
-  gizmo mcp           stdio MCP server → localhost API
-  gizmo commit        post-commit hook → localhost API
-  gizmo agent-hook    Claude Code / Copilot / Codex hooks → localhost API
-```
-
-```
-src/
-  main.rs      wiring, CLI, autostart          capture.rs   window/clipboard/idle loop
-  store.rs     SQLite schema, graph, FTS       extract.rs   entities, classification, redaction
-  assist.rs    ask/act/digest/brief/focus      server.rs    API + embedded UI
-  mcp.rs       MCP server for Claude Code      gitcap.rs    commit hook
-  agent.rs     agent hooks, installers, stats  demo.rs      fictional demo days
-  shell.rs     tray, hotkeys, native window
-  code/        parse.rs (tree-sitter) · index.rs · join.rs · pack.rs (ranking)
-  llm/         bedrock.rs · local.rs · embedded.rs
-web/           the UI source (Effect UI + TypeScript), builds to ui/dist/index.html
-web/src/art/   Codex art prompts, generated images, and the generative Canvas fallback
-```
-
-### Working on the UI
-
-The UI is an [Effect UI](https://ui.effect.website) app: each page is a component with Schema-typed
-Model and messages, I/O happens in Commands, and reads are cached Queries that refetch when a
-Command invalidates them. Components from `@effect/ui-kit` (Tabs, Switch, Button) are headless; all
-styling is `web/src/styles.css`. The graph is a force layout kept in the component's Model, stepped
-on animation frames and drawn with Effect UI's `Canvas`.
-
-```powershell
-cd web
-pnpm install          # Effect UI is installed from pkg.pr.new snapshots pinned to one commit
-pnpm dev              # http://localhost:5173, proxies /api to a running gizmo.exe
-pnpm build            # type-check, then write ../ui/dist/index.html (commit it)
-```
-
-The built bundle is committed, so `cargo build` never needs Node. `@effect/ui` ships its own agent
-guide at `web/node_modules/@effect/ui/AGENTS.md` once installed; `CLAUDE.md` points at it.
-
-### Tests
-
-`cargo test` covers extraction, redaction, repo merging, the graph store, grounded Q&A with a fake
-model, commit capture, resume/focus stats on the demo days, tree-sitter parsing for all seven
-languages, stack-frame and diff-hunk joins, hook payloads from all three agents, hook-config merging,
-and an end-to-end context pack built from a real temporary git repo.
-
-## CLI
-
-```
-gizmo                      run (tray + capture + UI)
-gizmo --open               run and open the UI
-gizmo --demo --open        fictional data, separate db, no capture
-gizmo --paths              config and database locations
-gizmo --install-autostart  start at login (HKCU Run key, no admin)
-gizmo index [path]         index a repo for context packs
-gizmo hook install         post-commit hook in the current repo
-gizmo hook install-agents  hooks for Claude Code, Codex CLI and Copilot (--project for repo files)
-gizmo hook install-claude | install-codex | install-copilot
-gizmo mcp                  MCP server over stdio
-gizmo window --url <url>   just the window (the tray starts this for you)
-```
-
-## Next
-
-1. **SCIP import** for exact cross-references where a repo can produce an index (scip-java,
-   scip-typescript), replacing name-based call resolution.
-2. **Learn the ranking** from the hit-rate data: weight the signals that predicted the files agents
-   actually edited.
-3. **Team context engine**: query a shared code index as one more source, and optionally report
-   pack hit rates upward as AI-DLC evidence.
-4. **Weekly retro**: the digest over seven days, with trends per repo and focus.
-5. **Better sources**: the active browser URL via UI Automation, and Outlook/Teams metadata via Graph if allowed.
-6. **Opt-in OCR** with `Windows.Media.Ocr` for apps whose titles say nothing (mainframe emulators, Citrix).
-7. **Proactive nudges**: a toast when you've context-switched 30 times in an hour, or when today's
-   commits touch a file tied to an open error from yesterday.
+[MIT](LICENSE)

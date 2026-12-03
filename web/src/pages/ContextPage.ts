@@ -66,6 +66,34 @@ const Pack = Schema.Struct({
 type Pack = typeof Pack.Type
 
 const CodeTag = Query.Tag("code")
+const SetupTag = Query.Tag("setup")
+
+const Setup = Schema.Struct({
+  auto: Schema.Boolean,
+  agents: Schema.Array(Schema.Struct({
+    name: Schema.String,
+    path: Schema.String,
+    present: Schema.Boolean,
+    installed: Schema.Boolean
+  })),
+  repos: Schema.Array(Schema.Struct({
+    name: Schema.String,
+    root: Schema.String,
+    commit: Schema.Boolean,
+    push: Schema.Boolean,
+    fetch: Schema.Boolean
+  }))
+})
+type Setup = typeof Setup.Type
+
+export class GetSetup extends Query.Service<GetSetup>()("gizmo/GetSetup", {
+  success: Setup,
+  error: ApiError,
+  staleTime: "30 seconds",
+  tags: [SetupTag, CodeTag]
+}) {
+  static readonly layer = this.toLayer(() => getJson<Setup>("/api/setup"))
+}
 
 export class GetRepos extends Query.Service<GetRepos>()("gizmo/GetRepos", {
   success: Schema.Array(Repo),
@@ -108,8 +136,38 @@ export const ContextPageMessage = UiSchema.TaggedEnum({
   FailedAddRepo: { reason: Schema.String },
   ClickedRemoveRepo: { id: Schema.Number },
   ClickedReindex: {},
-  ClickedCopyPack: {}
+  ClickedCopyPack: {},
+  ClickedInstallHooks: {},
+  ClickedRemoveHooks: {},
+  SucceededChangeHooks: {},
+  FailedChangeHooks: { reason: Schema.String }
 })
+
+export class ChangeHooks extends Command.Service<ChangeHooks>()("gizmo/ChangeHooks", {
+  args: { op: Schema.Literals(["install", "remove"]) },
+  success: ContextPageMessage,
+  mode: "switch",
+  invalidates: () => [SetupTag]
+}) {
+  static readonly layer = this.toLayer(({ op }) =>
+    postJson(`/api/setup/${op}`).pipe(
+      Effect.match({
+        onSuccess: () => ContextPageMessage.SucceededChangeHooks(),
+        onFailure: (e: ApiError) => ContextPageMessage.FailedChangeHooks({ reason: e.message })
+      })
+    )
+  )
+}
+
+// One line per agent and a count of repos, in words.
+const hooksSummary = (s: Setup): string => {
+  const agents = s.agents
+    .filter((a) => a.present)
+    .map((a) => `${a.name} ${a.installed ? "connected" : "not connected"}`)
+  const hooked = s.repos.filter((r) => r.commit && r.push).length
+  const repos = s.repos.length === 0 ? "no repos yet" : `git hooks in ${hooked} of ${s.repos.length} repos`
+  return [...(agents.length > 0 ? agents : ["no coding agents found"]), repos].join(" · ")
+}
 
 export class BuildPack extends Command.Service<BuildPack>()("gizmo/BuildPack", {
   args: { task: Schema.String },
@@ -198,7 +256,8 @@ export const ContextPage = Html.component({
   queries: {
     repos: { query: GetRepos, args: () => ({}) },
     stats: { query: GetAgentStats, args: () => ({}) },
-    packs: { query: GetRecentPacks, args: () => ({}) }
+    packs: { query: GetRecentPacks, args: () => ({}) },
+    setup: { query: GetSetup, args: () => ({}) }
   }
 }).make({
   init: () => ({ task: "", pack: null, error: null, repoPath: "", copied: false }),
@@ -218,10 +277,15 @@ export const ContextPage = Html.component({
     ClickedCopyPack: ($) =>
       $.model.pack === null
         ? $.model
-        : $.evolve({ copied: true }).run(CopyText.make({ text: $.model.pack.markdown }).pipe(Command.asNoop))
+        : $.evolve({ copied: true }).run(CopyText.make({ text: $.model.pack.markdown }).pipe(Command.asNoop)),
+    ClickedInstallHooks: ($) => $.evolve({ error: null }).run(ChangeHooks.make({ op: "install" })),
+    ClickedRemoveHooks: ($) => $.evolve({ error: null }).run(ChangeHooks.make({ op: "remove" })),
+    SucceededChangeHooks: ($) => $.model,
+    FailedChangeHooks: ($, { reason }) => $.evolve({ error: reason })
   },
   view: (h, model) => {
-    const { packs, repos, stats } = h.queries
+    const { packs, repos, setup, stats } = h.queries
+    const changingHooks = h.isRunning(ChangeHooks)
     const building = h.isRunning(BuildPack)
     return h.section.class("page").children(
       h.header.class("page-head hero").children(
@@ -232,6 +296,30 @@ export const ContextPage = Html.component({
           )
         ),
         ArtSlot(h, "context-engine", { width: 420, height: 260, className: "hero-art" })
+      ),
+
+      // ---- hooks: one click on, one click off ----
+      h.section.class("block").children(
+        h.div.class("block-head").children(
+          h.h2("Hooks"),
+          h.div.class("toolbar").children(
+            Button(h, { onPress: ContextPageMessage.ClickedInstallHooks(), props: { disabled: changingHooks } })
+              .class("btn primary")
+              .children(
+                changingHooks
+                  ? "Working…"
+                  : AsyncResult.isSuccess(setup) && setup.value.auto ? "Reinstall hooks" : "Install hooks everywhere"
+              ),
+            AsyncResult.isSuccess(setup) && setup.value.auto && !changingHooks &&
+              h.button.class("link danger").attr("type", "button")
+                .on("click", ContextPageMessage.ClickedRemoveHooks())
+                .children("Remove all hooks")
+          )
+        ),
+        h.p.class("muted small").children(
+          "For your user: Claude Code, Codex and Copilot (whichever you have) get context hooks, and every repo Gizmo knows, now or later, gets commit and push hooks that share its threads with the team. Removing takes out only Gizmo's entries."
+        ),
+        AsyncResult.isSuccess(setup) && h.p.class("small").children(hooksSummary(setup.value))
       ),
 
       // ---- evidence ----
@@ -349,18 +437,28 @@ export const ContextPage = Html.component({
         h.div.class("block-head").children(h.h2("Connect your agents")),
         h.pre.class("setup").children(
           [
-            "gizmo.exe hook install-agents        # Claude Code, Codex CLI and Copilot, for your user",
-            "gizmo.exe hook install-agents --project   # or just this repo (commit the files)",
-            "claude mcp add gizmo -- \"C:\\path\\to\\gizmo.exe\" mcp   # on-demand gizmo_context tool",
-            "gizmo.exe hook install               # capture commits in this repo"
+            "gizmo.exe hook install agents           # this user: hooks in every repo",
+            "gizmo.exe hook install agents --repo    # or only the repo you're in",
+            "gizmo.exe hook remove agents [--repo]   # take them out again",
+            "gizmo.exe hook install git              # capture commits in this repo",
+            "claude mcp add gizmo -- \"C:\\path\\to\\gizmo.exe\" mcp   # on-demand tools"
           ].join("\n")
         ),
         h.p.class("muted small").children(
-          "Hooks inject a pack on each prompt (capped by prompt_budget_tokens under [code] in config.toml) and a short primer at session start. If Gizmo isn't running they do nothing."
+          "Works with any agent that runs hooks: Claude Code, Copilot and Codex all call the same handler and get the same pack. Use claude, codex or copilot in place of agents for just one. Hooks add a pack on each prompt (capped by prompt_budget_tokens under [code] in config.toml) and a short primer at session start. If Gizmo isn't running they do nothing."
         )
       )
     )
   }
 }).pipe(
-  Component.provide([GetRepos.layer, GetAgentStats.layer, GetRecentPacks.layer, BuildPack.layer, AddRepo.layer, ChangeRepos.layer])
+  Component.provide([
+    GetSetup.layer,
+    ChangeHooks.layer,
+    GetRepos.layer,
+    GetAgentStats.layer,
+    GetRecentPacks.layer,
+    BuildPack.layer,
+    AddRepo.layer,
+    ChangeRepos.layer
+  ])
 )

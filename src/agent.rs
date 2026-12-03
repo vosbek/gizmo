@@ -139,6 +139,21 @@ pub fn is_prompt(event: &str) -> bool {
         "userpromptsubmit" | "userpromptsubmitted"
     )
 }
+/// A prompt a person typed, worth recording: not a slash command, not a few characters, and
+/// not a message the agent's harness submits as a prompt (background task results, reminders).
+pub fn is_user_prompt(p: &str) -> bool {
+    const HARNESS: &[&str] = &[
+        "<task-notification",
+        "<system-reminder",
+        "<command-",
+        "<local-command",
+        "<bash-",
+        "Caveat: The messages below were generated",
+    ];
+    let p = p.trim();
+    p.chars().count() >= 12 && !p.starts_with('/') && !HARNESS.iter().any(|h| p.starts_with(h))
+}
+
 pub fn is_post_tool(event: &str) -> bool {
     event.eq_ignore_ascii_case("posttooluse")
 }
@@ -383,15 +398,71 @@ fn load_json(path: &Path) -> Result<Value> {
     })
 }
 
-/// Claude Code: ~/.claude/settings.json (or .claude/settings.json with --project).
-pub fn install_claude(project: bool) -> Result<PathBuf> {
-    let path = if project {
-        PathBuf::from(".claude/settings.json")
+/// Where hooks go. For this user: under the home folder, for every repo. For one repo
+/// (`repo`): under the root of the git repo the command runs in (the current folder outside one).
+fn scope_root(repo: bool) -> Result<PathBuf> {
+    if !repo {
+        return home();
+    }
+    let cwd = std::env::current_dir()?;
+    Ok(
+        crate::team::git_in(&cwd, &["rev-parse", "--show-toplevel"], None)
+            .map(|s| PathBuf::from(s.trim()))
+            .unwrap_or(cwd),
+    )
+}
+
+/// Claude Code: ~/.claude/settings.json, or <repo>/.claude/settings.json.
+pub fn claude_file(repo: bool) -> Result<PathBuf> {
+    Ok(scope_root(repo)?.join(".claude").join("settings.json"))
+}
+
+/// Codex CLI: ~/.codex, or <repo>/.codex (hooks.json; config.toml for the user's MCP server).
+pub fn codex_dir(repo: bool) -> Result<PathBuf> {
+    Ok(scope_root(repo)?.join(".codex"))
+}
+
+/// Copilot: ~/.copilot/hooks/gizmo.json, or <repo>/.github/hooks/gizmo.json.
+pub fn copilot_file(repo: bool) -> Result<PathBuf> {
+    let root = scope_root(repo)?;
+    Ok(if repo {
+        root.join(".github").join("hooks").join("gizmo.json")
     } else {
-        home()?.join(".claude/settings.json")
-    };
+        root.join(".copilot").join("hooks").join("gizmo.json")
+    })
+}
+
+/// Claude Code, for this user or (`repo`) the repo the command runs in.
+pub fn install_claude(repo: bool) -> Result<PathBuf> {
+    let path = claude_file(repo)?;
+    install_claude_at(&path)?;
+    Ok(path)
+}
+
+/// Takes Gizmo's Claude Code hooks out; true if there were any.
+pub fn remove_claude(repo: bool) -> Result<(PathBuf, bool)> {
+    let path = claude_file(repo)?;
+    let removed = crate::setup::remove_claude_at(&path)?;
+    Ok((path, removed))
+}
+
+/// Takes Gizmo's Codex hooks (and, for the user, its MCP server) out.
+pub fn remove_codex(repo: bool) -> Result<(PathBuf, bool)> {
+    let dir = codex_dir(repo)?;
+    let removed = crate::setup::remove_codex_at(&dir)?;
+    Ok((dir.join("hooks.json"), removed))
+}
+
+/// Deletes Gizmo's Copilot hook file.
+pub fn remove_copilot(repo: bool) -> Result<(PathBuf, bool)> {
+    let path = copilot_file(repo)?;
+    let removed = crate::setup::remove_copilot_at(&path)?;
+    Ok((path, removed))
+}
+
+pub fn install_claude_at(path: &Path) -> Result<()> {
     let exe = exe_path()?;
-    let mut v = load_json(&path)?;
+    let mut v = load_json(path)?;
     let hooks = v
         .as_object_mut()
         .context("settings must be an object")?
@@ -422,17 +493,16 @@ pub fn install_claude(project: bool) -> Result<PathBuf> {
         5,
         None,
     );
-    write_json_with_backup(&path, &v)?;
-    Ok(path)
+    write_json_with_backup(path, &v)
 }
 
-/// Codex CLI: ~/.codex/hooks.json (or .codex/hooks.json), plus the MCP server in config.toml.
-pub fn install_codex(project: bool) -> Result<Vec<PathBuf>> {
-    let base = if project {
-        PathBuf::from(".codex")
-    } else {
-        home()?.join(".codex")
-    };
+/// Codex CLI hooks; for the user also the MCP server in config.toml.
+pub fn install_codex(repo: bool) -> Result<Vec<PathBuf>> {
+    install_codex_at(&codex_dir(repo)?, !repo)
+}
+
+/// Hooks in `base`/hooks.json; with `mcp`, also the MCP server in `base`/config.toml.
+pub fn install_codex_at(base: &Path, mcp: bool) -> Result<Vec<PathBuf>> {
     let path = base.join("hooks.json");
     let exe = exe_path()?;
     let mut v = load_json(&path)?;
@@ -470,7 +540,7 @@ pub fn install_codex(project: bool) -> Result<Vec<PathBuf>> {
     write_json_with_backup(&path, &v)?;
 
     let mut written = vec![path];
-    if !project {
+    if mcp {
         let cfg = base.join("config.toml");
         let existing = std::fs::read_to_string(&cfg).unwrap_or_default();
         if !existing.contains("[mcp_servers.gizmo]") {
@@ -482,14 +552,14 @@ pub fn install_codex(project: bool) -> Result<Vec<PathBuf>> {
     Ok(written)
 }
 
-/// GitHub Copilot (VS Code agent mode, Copilot CLI): ~/.copilot/hooks/gizmo.json
-/// (or .github/hooks/gizmo.json with --project).
-pub fn install_copilot(project: bool) -> Result<PathBuf> {
-    let path = if project {
-        PathBuf::from(".github/hooks/gizmo.json")
-    } else {
-        home()?.join(".copilot/hooks/gizmo.json")
-    };
+/// GitHub Copilot (VS Code agent mode, Copilot CLI).
+pub fn install_copilot(repo: bool) -> Result<PathBuf> {
+    let path = copilot_file(repo)?;
+    install_copilot_at(&path)?;
+    Ok(path)
+}
+
+pub fn install_copilot_at(path: &Path) -> Result<()> {
     // Gizmo used to be called Cairn; its hook file would run a second, stale copy.
     let _ = std::fs::remove_file(path.with_file_name("cairn.json"));
     let exe = exe_path()?;
@@ -509,8 +579,7 @@ pub fn install_copilot(project: bool) -> Result<PathBuf> {
             "postToolUse": entry("postToolUse")
         }
     });
-    write_json_with_backup(&path, &v)?;
-    Ok(path)
+    write_json_with_backup(path, &v)
 }
 
 #[cfg(test)]
@@ -545,6 +614,19 @@ mod tests {
                 && is_prompt("UserPromptSubmit")
                 && is_start("sessionStart")
         );
+    }
+
+    #[test]
+    fn harness_messages_are_not_user_prompts() {
+        assert!(is_user_prompt("why does the retry loop spin on 503?"));
+        assert!(!is_user_prompt("ok thanks"));
+        assert!(!is_user_prompt("/clear the context please"));
+        assert!(!is_user_prompt(
+            "<task-notification> <task-id>a1</task-id> <status>completed</status>"
+        ));
+        assert!(!is_user_prompt(
+            "  <system-reminder>Plan mode is active</system-reminder>"
+        ));
     }
 
     #[test]

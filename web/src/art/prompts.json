@@ -35,6 +35,16 @@
       "size": "1536x1024",
       "alt": "Line drawing of an engineer's workbench with tools laid out",
       "prompt": "A tidy engineer's workbench seen from the front: precision screwdrivers, calipers, tweezers and a notebook laid out in a row, three small parts being sorted by size, one tinted blue. Left 55% mostly empty white."
+    },
+    "threads-empty": {
+      "size": "1024x1024",
+      "alt": "Line drawing of two loose gears with dashed guide lines showing how they will mesh",
+      "prompt": "Two small gears not yet meshed, lying apart on a drafting grid, a dashed arc and a thin construction line showing exactly where they will engage; the smaller gear tinted blue. Calm, sparse, lots of white space."
+    },
+    "settings": {
+      "size": "1536x1024",
+      "alt": "Line drawing of a precision instrument with adjustment dials being calibrated",
+      "prompt": "A small precision instrument with two knurled adjustment dials and a fine vernier scale, a slim screwdriver resting on one dial mid-adjustment, one dial tinted blue, faint construction lines and a drafting grid. Left 55% mostly empty white; subject on the right third."
     }
   }
 }

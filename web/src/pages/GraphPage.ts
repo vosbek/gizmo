@@ -1,335 +1,311 @@
-// Graph: the knowledge graph as a live force layout drawn with Effect UI's Canvas.
-import { GraphData } from "#domain/Api"
-import { clock, minutes } from "#domain/format"
-import { SimEdge, SimNode, fit, hit, radius, seed, step, toWorld } from "#domain/layout"
-import { GetGraph, GetNodeContext } from "#queries/Gizmo"
+// Graph: a list inspector over typed relations. Pick a subject (a thread, ticket, file, document,
+// person, commit) and read what it is related to, by relation, with the captures that prove it.
+import { NodeRef, Related, SubjectArgs } from "#domain/Api"
+import { KIND_LABEL, clip, clock, minutes, shortDate } from "#domain/format"
+import { GetRelated, GetThreadEvents, GetThreads, SearchCaptures } from "#queries/Gizmo"
 import { ErrorNote } from "#components/Views"
 import { ArtSlot } from "../art/Art.ts"
 import { Component, UiSchema } from "@effect/ui"
-import { Canvas, Html, HtmlSubscription } from "@effect/ui/html"
+import { Html } from "@effect/ui/html"
 import { Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
 
-const W = 900
-const H = 600
-
-const INK = "#15191f"
-const BLUE = "#1c57a5"
-const BLUE_LIGHT = "#8fb0dc"
-const GRAY = "#9aa3ae"
-const RING_KINDS = new Set(["ticket", "pr", "issue", "error"])
-
-const fillOf = (kind: string): string => {
-  switch (kind) {
-    case "app":
-      return INK
-    case "repo":
-      return BLUE
-    case "file":
-      return BLUE_LIGHT
-    case "ticket":
-    case "pr":
-    case "issue":
-      return BLUE
-    case "error":
-      return INK
-    default:
-      return GRAY
-  }
-}
-
-const LEGEND: ReadonlyArray<readonly [string, string]> = [
-  ["repo", "Repo"],
-  ["file", "File"],
-  ["ticket", "Ticket / PR"],
-  ["error", "Error"],
-  ["topic", "Topic, page, thread"]
+// Sections in a fixed order; inside one, rows are grouped under the relation's own heading.
+const SECTIONS: ReadonlyArray<readonly [string, ReadonlyArray<string>]> = [
+  ["Work", ["part_of", "anchors", "touches", "edited", "given"]],
+  ["Discussed in / With", ["discussed_in", "with"]],
+  ["Worked on", ["worked_on"]],
+  ["Commits", ["modifies"]],
+  ["Errors", ["points_at"]],
+  ["Code", ["defines", "calls", "cochanges"]],
+  ["Mentions", ["mentions", "copied_from"]]
 ]
 
-const RANGES: ReadonlyArray<readonly [number, string]> = [
-  [8, "Last 8 hours"],
-  [24, "Last 24 hours"],
-  [168, "Last 7 days"],
-  [720, "Last 30 days"]
-]
+const TRAIL = 5
+const NO_SUBJECT: SubjectArgs = { node: null, thread: null, commit: null, name: null }
+
+const Crumb = Schema.Struct({ subject: SubjectArgs, label: Schema.String })
 
 export const GraphPageMessage = UiSchema.TaggedEnum({
-  LoadedGraph: { data: GraphData },
-  TickedFrame: { delta: Schema.Number },
-  PressedCanvas: { x: Schema.Number, y: Schema.Number },
-  MovedPointer: { x: Schema.Number, y: Schema.Number },
-  ReleasedPointer: {},
-  ChangedRange: { value: Schema.String },
-  ClickedNeighbor: { id: Schema.Number },
-  ClickedAskAbout: { label: Schema.String },
-  ClickedReheat: {},
-  ToggledApps: { show: Schema.Boolean }
+  ChangedFind: { value: Schema.String },
+  SubmittedFind: {},
+  ClickedMatch: { node: Schema.Number },
+  ClickedRelated: {
+    node: Schema.NullOr(Schema.Number),
+    thread: Schema.NullOr(Schema.Number),
+    commit: Schema.NullOr(Schema.String)
+  },
+  ClickedEvidence: { event: Schema.Number },
+  ClickedBack: {},
+  ClickedCrumb: { index: Schema.Number },
+  ClickedAskAbout: { label: Schema.String }
 })
 
 export const GraphPageEvents = UiSchema.TaggedEnum({
-  RequestedAsk: { question: Schema.String }
+  RequestedAsk: { question: Schema.String },
+  RequestedSearch: { q: Schema.String }
 })
 
 const GraphPageModel = Schema.Struct({
-  hours: Schema.Number,
-  nodes: Schema.Array(SimNode),
-  edges: Schema.Array(SimEdge),
-  alpha: Schema.Number,
-  selected: Schema.NullOr(Schema.Number),
-  dragging: Schema.NullOr(Schema.Number),
-  showApps: Schema.Boolean
+  // null: nothing picked yet, so the most recently active thread is shown.
+  subject: Schema.NullOr(SubjectArgs),
+  trail: Schema.Array(Crumb),
+  find: Schema.String
 })
 type GraphPageModel = typeof GraphPageModel.Type
 
-const neighborsOf = (model: GraphPageModel, id: number | null): Set<number> => {
-  const out = new Set<number>()
-  if (id === null) return out
-  for (const e of model.edges) {
-    if (e.a === id) out.add(e.b)
-    if (e.b === id) out.add(e.a)
-  }
-  return out
+// What a row's node opens: another subject, or nothing (an app, a pack, a session).
+const targetOf = (n: NodeRef): SubjectArgs | null => {
+  if (n.kind === "thread" && n.id !== null) return { ...NO_SUBJECT, thread: n.id }
+  if (n.kind === "commit") return { ...NO_SUBJECT, commit: n.key }
+  if (n.kind === "capture" || n.kind === "app" || n.kind === "pack" || n.kind === "session") return null
+  return n.id === null ? null : { ...NO_SUBJECT, node: n.id }
 }
 
-const sceneOf = (model: GraphPageModel): ReadonlyArray<Canvas.Shape> => {
-  const f = fit(model.nodes, W, H)
-  const near = neighborsOf(model, model.selected)
-  const focus = model.selected !== null
-  const byId = new Map(model.nodes.map((n) => [n.id, n]))
-  const edges = model.edges.flatMap((e): ReadonlyArray<Canvas.Shape> => {
-    const a = byId.get(e.a)
-    const b = byId.get(e.b)
-    if (a === undefined || b === undefined) return []
-    const lit = !focus || e.a === model.selected || e.b === model.selected
-    return [
-      Canvas.Path({
-        commands: [Canvas.PathCommand.MoveTo({ x: a.x, y: a.y }), Canvas.PathCommand.LineTo({ x: b.x, y: b.y })],
-        stroke: lit ? "rgba(28,87,165,0.38)" : "rgba(22,24,27,0.06)",
-        lineWidth: Math.min(4, 0.7 + Math.log1p(e.weight)) / f.scale
-      })
-    ]
-  })
-  const labelled = new Set(
-    [...model.nodes].sort((a, b) => b.weight - a.weight).slice(0, 18).map((n) => n.id)
-  )
-  const nodes = model.nodes.flatMap((n): ReadonlyArray<Canvas.Shape> => {
-    const dim = focus && n.id !== model.selected && !near.has(n.id)
-    const r = radius(n)
-    const ring = RING_KINDS.has(n.kind)
-    const showLabel = focus ? n.id === model.selected || near.has(n.id) : labelled.has(n.id)
-    const shapes: Array<Canvas.Shape> = [
-      ring
-        ? Canvas.Circle({ x: n.x, y: n.y, radius: r, fill: "#ffffff", stroke: fillOf(n.kind), lineWidth: 2.5 / f.scale })
-        : Canvas.Circle({ x: n.x, y: n.y, radius: r, fill: fillOf(n.kind) })
-    ]
-    if (n.id === model.selected) {
-      shapes.push(Canvas.Circle({ x: n.x, y: n.y, radius: r + 4 / f.scale, stroke: INK, lineWidth: 2 / f.scale }))
-    }
-    if (showLabel) {
-      shapes.push(
-        Canvas.Text({
-          x: n.x + r + 4 / f.scale,
-          y: n.y,
-          content: n.label.length > 34 ? `${n.label.slice(0, 33)}…` : n.label,
-          font: `${12 / f.scale}px "IBM Plex Sans", "Segoe UI", system-ui, sans-serif`,
-          fill: INK,
-          baseline: "middle"
-        })
-      )
-    }
-    return [Canvas.Group({ shapes, opacity: dim ? 0.18 : 1 })]
-  })
-  return [
-    Canvas.Rect({ x: 0, y: 0, width: W, height: H, fill: "#ffffff" }),
-    Canvas.Group({ translate: { x: f.tx, y: f.ty }, scale: { x: f.scale, y: f.scale }, shapes: [...edges, ...nodes] })
-  ]
+const eventOf = (evidence: string): number | null => {
+  const m = /^#(\d+)$/.exec(evidence)
+  return m === null ? null : Number(m[1])
 }
+
+// Name-based call matches and links a model made are inferred, and say so.
+const derivedLabel = (r: Related): string => (r.rel === "calls" ? "name-based" : "probable")
 
 export const GraphPage = Html.component({
   name: "GraphPage",
-  props: Schema.Struct({ initialSelected: Schema.NullOr(Schema.Number) }),
+  props: Schema.Struct({ initialNode: Schema.NullOr(Schema.Number), initialThread: Schema.NullOr(Schema.Number) }),
   model: GraphPageModel,
   message: GraphPageMessage,
   events: GraphPageEvents,
   queries: {
-    graph: {
-      query: GetGraph,
-      args: ({ model }) => ({ hours: model.hours }),
-      onChange: (result) =>
-        AsyncResult.isSuccess(result) ? GraphPageMessage.LoadedGraph({ data: result.value }) : undefined
+    threads: { query: GetThreads, args: () => ({}) },
+    related: {
+      query: GetRelated,
+      args: ({ model, queries }) => {
+        if (model.subject !== null) return model.subject
+        const threads = queries.threads
+        const recent = AsyncResult.isSuccess(threads) ? threads.value[0] : undefined
+        return recent === undefined ? undefined : { ...NO_SUBJECT, thread: recent.id }
+      }
     },
-    context: {
-      query: GetNodeContext,
-      args: ({ model }) => (model.selected === null ? undefined : { id: model.selected })
+    lineage: {
+      query: GetThreadEvents,
+      args: ({ queries }) => {
+        const related = queries.related
+        const subject = AsyncResult.isSuccess(related) ? related.value.subject : undefined
+        return subject !== undefined && subject.kind === "thread" && subject.id !== null ? { id: subject.id } : undefined
+      }
+    },
+    matches: {
+      query: SearchCaptures,
+      debounce: "250 millis",
+      args: ({ model }) => (model.find.trim().length < 2 ? undefined : { q: model.find.trim() })
     }
   }
 }).make({
   init: ($) => ({
-    hours: 24,
-    nodes: [],
-    edges: [],
-    alpha: 0,
-    selected: $.props.initialSelected,
-    dragging: null,
-    showApps: false
+    subject: $.props.initialNode !== null
+      ? { ...NO_SUBJECT, node: $.props.initialNode }
+      : $.props.initialThread !== null
+      ? { ...NO_SUBJECT, thread: $.props.initialThread }
+      : null,
+    trail: [],
+    find: ""
   }),
   update: {
-    LoadedGraph: ($, { data }) => {
-      const { edges, nodes } = seed(data, $.model.nodes, $.model.showApps)
-      // Settle new layouts off-screen for a few steps so the first frame isn't a cloud.
-      let settled = nodes
-      if ($.model.nodes.length === 0) for (let i = 0; i < 120; i++) settled = step(settled, edges, 1, null)
-      return $.evolve({ nodes: settled, edges, alpha: $.model.nodes.length === 0 ? 0.3 : 0.8 })
+    ChangedFind: ($, { value }) => $.evolve({ find: value }),
+    SubmittedFind: ($) => {
+      const name = $.model.find.trim()
+      return name === "" ? $.model : $.evolve({ subject: { ...NO_SUBJECT, name }, trail: leaving($), find: "" })
     },
-    TickedFrame: ($, { delta }) => {
-      const cool = Math.min(delta, 50) / 1000
-      return $.evolve({
-        nodes: step($.model.nodes, $.model.edges, Math.max($.model.alpha, 0.05), $.model.dragging),
-        alpha: $.model.dragging === null ? $.model.alpha * (1 - cool * 1.6) : Math.max($.model.alpha, 0.3)
-      })
+    ClickedMatch: ($, { node }) => $.evolve({ subject: { ...NO_SUBJECT, node }, trail: leaving($), find: "" }),
+    ClickedRelated: ($, { commit, node, thread }) =>
+      $.evolve({ subject: { ...NO_SUBJECT, node, thread, commit }, trail: leaving($) }),
+    ClickedEvidence: ($, { event }) => $.emit(GraphPageEvents.RequestedSearch({ q: `#${event}` })),
+    ClickedBack: ($) => {
+      const last = $.model.trail[$.model.trail.length - 1]
+      return last === undefined ? $.model : $.evolve({ subject: last.subject, trail: $.model.trail.slice(0, -1) })
     },
-    PressedCanvas: ($, { x, y }) => {
-      const f = fit($.model.nodes, W, H)
-      const node = hit($.model.nodes, toWorld(f, x, y), 6 / f.scale)
-      return node === undefined
-        ? $.evolve({ selected: null })
-        : $.evolve({ selected: node.id, dragging: node.id })
+    ClickedCrumb: ($, { index }) => {
+      const crumb = $.model.trail[index]
+      return crumb === undefined ? $.model : $.evolve({ subject: crumb.subject, trail: $.model.trail.slice(0, index) })
     },
-    MovedPointer: ($, { x, y }) => {
-      if ($.model.dragging === null) return $.model
-      const f = fit($.model.nodes, W, H)
-      const p = toWorld(f, x, y)
-      const id = $.model.dragging
-      return $.evolve({
-        nodes: (nodes) => nodes.map((n) => (n.id === id ? { ...n, x: p.x, y: p.y } : n)),
-        alpha: Math.max($.model.alpha, 0.3)
-      })
-    },
-    ReleasedPointer: ($) => $.evolve({ dragging: null }),
-    ChangedRange: ($, { value }) => $.evolve({ hours: Number(value), selected: null }),
-    ClickedNeighbor: ($, { id }) => $.evolve({ selected: id }),
     ClickedAskAbout: ($, { label }) =>
       $.emit(
         GraphPageEvents.RequestedAsk({
-          question: `What have I been doing with ${label}? What's connected to it, and what's still open?`
+          question: `What have I been doing with ${label}? What's related to it, and what's still open?`
         })
-      ),
-    ClickedReheat: ($) => $.evolve({ alpha: 1 }),
-    ToggledApps: ($, { show }) => {
-      const graph = $.queries.graph
-      if (!AsyncResult.isSuccess(graph)) return $.evolve({ showApps: show })
-      const { edges, nodes } = seed(graph.value, $.model.nodes, show)
-      return $.evolve({ showApps: show, nodes, edges, alpha: 0.8 })
-    }
+      )
   },
-  subscriptions: ({ model }) => [
-    (model.alpha > 0.02 || model.dragging !== null) &&
-    HtmlSubscription.onAnimationFrame((delta) => GraphPageMessage.TickedFrame({ delta }))
-  ],
   view: (h, model) => {
-    const graph = h.queries.graph
-    const context = h.queries.context
-    const selected = model.nodes.find((n) => n.id === model.selected)
-    return h.section.class("page wide").children(
-      h.header.class("page-head row").children(
-        h.div.children(
-          h.h1("Knowledge graph"),
-          h.p.class("lede").children(
-            "Size is attention. Lines join things that showed up together, things you moved between, and clips you took while working in them."
-          )
+    const related = h.queries.related
+    const lineage = h.queries.lineage
+    const matches = h.queries.matches
+    const threads = h.queries.threads
+    const empty = model.subject === null && AsyncResult.isSuccess(threads) && threads.value.length === 0
+
+    const Evidence = (r: Related) =>
+      h.span.class("rel-evidence").children(
+        r.evidence.map((e) => {
+          const event = eventOf(e)
+          return event === null
+            ? h.span.key(e).class("mono muted").children(e)
+            : h.button.key(e).class("link mono").attr("type", "button").attr("title", "Open this capture in Search")
+              .on("click", GraphPageMessage.ClickedEvidence({ event })).children(e)
+        })
+      )
+
+    const Row = (r: Related, index: number) => {
+      const target = targetOf(r.node)
+      const capture = r.node.kind === "capture" ? eventOf(r.node.key) : null
+      return h.li.key(`${r.rel}:${r.outgoing}:${r.node.kind}:${r.node.key}:${index}`).class("rel-row").children(
+        h.span.class("rel-node").children(
+          target !== null
+            ? h.button.class("link").attr("type", "button").on(
+              "click",
+              GraphPageMessage.ClickedRelated({ node: target.node, thread: target.thread, commit: target.commit })
+            ).children(clip(r.node.label, 110))
+            : capture !== null
+            ? h.button.class("link").attr("type", "button").on("click", GraphPageMessage.ClickedEvidence({ event: capture }))
+              .children(clip(r.node.label, 110))
+            : h.span.children(clip(r.node.label, 110)),
+          r.node.kind !== "capture" && r.node.kind !== "app" && h.span.class("muted small").children(` ${r.node.kind}`),
+          r.derived && h.span.class("muted small rel-derived").children(` ${derivedLabel(r)}`)
         ),
-        h.div.class("toolbar").children(
-          h.select
-            .attr("aria-label", "Time range")
-            .on("change", ({ value }) => GraphPageMessage.ChangedRange({ value }))
-            .children(
-              RANGES.map(([hours, label]) =>
-                h.option.key(String(hours)).attrs({ value: String(hours) }).selected(model.hours === hours).children(label)
-              )
-            ),
-          h.label.class("small muted check").children(
-            h.input
-              .attr("type", "checkbox")
-              .checked(model.showApps)
-              .on("change", ({ checked }) => GraphPageMessage.ToggledApps({ show: checked })),
-            " Show apps"
-          ),
-          h.button.class("btn").attr("type", "button").on("click", GraphPageMessage.ClickedReheat()).children(
-            "Re-layout"
-          )
-        )
-      ),
-      h.ul.class("legend").children(
-        LEGEND.map(([kind, label]) =>
-          h.li.key(kind).children(h.i.class("dot", `dot-${RING_KINDS.has(kind) ? "ring" : "fill"}`).style({
-            "--dot": fillOf(kind)
-          }), label)
-        )
-      ),
-      AsyncResult.isFailure(graph) && ErrorNote(h, "Couldn't load the graph. Is gizmo.exe running?"),
-      h.div.class("graph").children(
-        Canvas.view(h, {
-          width: W,
-          height: H,
-          pixelRatio: "auto",
-          shapes: sceneOf(model),
-          onPointerDown: ({ x, y }) => GraphPageMessage.PressedCanvas({ x, y }),
-          onPointerMove: ({ x, y }) => GraphPageMessage.MovedPointer({ x, y }),
-          onPointerUp: () => GraphPageMessage.ReleasedPointer()
-        }).class("graph-canvas", model.dragging !== null && "dragging").style({ width: "100%", height: "auto" }).attr(
-          "aria-label",
-          `Knowledge graph with ${model.nodes.length} nodes`
+        h.span.class("rel-count mono muted").children(
+          r.minutes !== undefined ? `${minutes(r.minutes)} · ${r.count}×` : `${r.count}×`
         ),
-        h.aside.class("graph-side").children(
-          selected === undefined
-            ? h.div.children(
-              model.nodes.length === 0 && ArtSlot(h, "graph-empty", { width: 260, height: 220 }),
-              h.p.class("muted").children(
-                model.nodes.length === 0
-                  ? "Nothing in this range yet. Work for a bit and come back."
-                  : "Click a node to see what it connects to. Drag to rearrange."
-              )
-            )
-            : h.div.children(
-              h.h2.class("node-title").children(selected.label),
-              h.p.class("muted small").children(
-                `${selected.kind} · ${minutes(selected.weight)} of attention`
-              ),
-              AsyncResult.isSuccess(context) &&
-                h.div.children(
-                  h.h3("Connected to"),
-                  h.ul.class("plain").children(
-                    context.value.neighbors.length === 0
-                      ? h.li.class("muted").children("Nothing yet")
-                      : context.value.neighbors.map((n) =>
-                        h.li.key(String(n.id)).children(
-                          h.button.class("link").attr("type", "button").on(
-                            "click",
-                            GraphPageMessage.ClickedNeighbor({ id: n.id })
-                          ).children(n.label),
-                          " ",
-                          h.span.class("muted small").children(n.kind)
-                        )
-                      )
-                  ),
-                  h.h3("Recent mentions"),
-                  h.ul.class("plain").children(
-                    context.value.events.slice(0, 12).map((e) =>
-                      h.li.key(String(e.id)).children(
-                        h.span.class("mono muted small").children(clock(e.ts)),
-                        " ",
-                        e.title
-                      )
-                    )
-                  )
-                ),
-              h.button.class("btn").attr("type", "button").on(
-                "click",
-                GraphPageMessage.ClickedAskAbout({ label: selected.label })
-              ).children("Ask Gizmo about this")
-            )
+        h.span.class("rel-date mono muted").children(r.last > 0 ? shortDate(r.last) : ""),
+        Evidence(r)
+      )
+    }
+
+    const Section = (title: string, rels: ReadonlyArray<string>, rows: ReadonlyArray<Related>) => {
+      const mine = rows.filter((r) => rels.includes(r.rel))
+      if (mine.length === 0) return false
+      const headings = [...new Set(mine.map((r) => r.heading))]
+      return h.section.key(title).class("block rel-section").children(
+        h.div.class("block-head").children(h.h2(title), h.span.class("small muted").children(String(mine.length))),
+        headings.map((heading) =>
+          h.div.key(heading).class("rel-group").children(
+            h.h3.class("rel-heading").children(heading),
+            h.ul.class("rel-rows").children(mine.filter((r) => r.heading === heading).map(Row))
+          )
         )
       )
+    }
+
+    return h.section.class("page").children(
+      h.header.class("page-head").children(
+        h.h1("Graph"),
+        h.p.class("lede").children(
+          "Pick a thread, ticket, file, document or person and see what it is related to. Every line names the capture, commit or index that proves it."
+        )
+      ),
+      h.form.class("rel-find").on("submit", GraphPageMessage.SubmittedFind()).children(
+        h.input
+          .class("search-input")
+          .attrs({ type: "search", "aria-label": "Find a subject", placeholder: "CLAIM-482, ocr.rs, Q3 pricing.docx, a name, a commit SHA…", autocomplete: "off" })
+          .value(model.find)
+          .on("input", ({ value }) => GraphPageMessage.ChangedFind({ value }))
+      ),
+      AsyncResult.isSuccess(matches) && model.find.trim().length >= 2 &&
+        h.div.class("chips").children(
+          matches.value.nodes.length === 0
+            ? h.span.class("muted small").children("No subject has that name. Press Enter to look anyway.")
+            : matches.value.nodes.map((n) =>
+              h.button.key(String(n.id)).class("chip").attr("type", "button").on(
+                "click",
+                GraphPageMessage.ClickedMatch({ node: n.id })
+              ).children(h.span.class("muted").children(`${n.kind} `), clip(n.label, 60))
+            )
+        ),
+      model.trail.length > 0 &&
+        h.nav.class("rel-trail small").attr("aria-label", "Subjects you came from").children(
+          h.button.class("link").attr("type", "button").on("click", GraphPageMessage.ClickedBack()).children("Back"),
+          model.trail.map((c, index) =>
+            h.span.key(String(index)).children(
+              h.span.class("muted").children(" · "),
+              h.button.class("link").attr("type", "button").on("click", GraphPageMessage.ClickedCrumb({ index }))
+                .children(clip(c.label, 40))
+            )
+          )
+        ),
+      empty &&
+        h.div.children(
+          ArtSlot(h, "graph-empty", { width: 260, height: 220 }),
+          h.p.class("muted").children("Nothing to show yet. Work for a bit, or find a subject by name above.")
+        ),
+      AsyncResult.isFailure(related) &&
+        ErrorNote(
+          h,
+          model.subject?.name != null ? `Nothing matches "${model.subject.name}".` : "Couldn't load this subject. Is gizmo.exe running?"
+        ),
+      AsyncResult.isSuccess(related) && !AsyncResult.isFailure(related) &&
+        h.div.class("inspector", related.waiting && "waiting").children(
+          h.header.class("rel-subject").children(
+            h.h2.class("node-title").children(related.value.subject.label),
+            h.p.class("muted small mono").children(`${related.value.subject.kind} · ${related.value.subject.key}`),
+            related.value.alternatives.length > 0 &&
+              h.p.class("small").children(
+                h.span.class("muted").children("Also matches: "),
+                related.value.alternatives.map((a, index) => {
+                  const target = targetOf(a)
+                  return h.span.key(`${a.kind}:${a.key}`).children(
+                    index > 0 && ", ",
+                    target === null
+                      ? clip(a.label, 50)
+                      : h.button.class("link").attr("type", "button").on(
+                        "click",
+                        GraphPageMessage.ClickedRelated({ node: target.node, thread: target.thread, commit: target.commit })
+                      ).children(clip(a.label, 50)),
+                    h.span.class("muted").children(` ${a.kind}`)
+                  )
+                })
+              ),
+            h.button.class("btn").attr("type", "button").on(
+              "click",
+              GraphPageMessage.ClickedAskAbout({ label: related.value.subject.label })
+            ).children("Ask Gizmo about this")
+          ),
+          related.value.related.length === 0 &&
+            h.p.class("muted").children("No relations recorded for this yet."),
+          SECTIONS.map(([title, rels]) => Section(title, rels, related.value.related)),
+          related.value.subject.kind === "thread" && AsyncResult.isSuccess(lineage) && lineage.value.events.length > 0 &&
+            h.section.class("block rel-section").children(
+              h.div.class("block-head").children(
+                h.h2("History"),
+                h.span.class("small muted").children(`${lineage.value.events.length} captures, oldest first`)
+              ),
+              h.ol.class("lineage").children(
+                [...lineage.value.events].reverse().map((e, index, all) => {
+                  const day = shortDate(e.ts)
+                  const first = index === 0 || shortDate(all[index - 1]!.ts) !== day
+                  return h.li.key(String(e.id)).class("lineage-row", first && "first").children(
+                    h.span.class("lineage-day mono muted").children(first ? day : ""),
+                    h.span.class("lineage-time mono muted").children(clock(e.ts)),
+                    h.span.class("lineage-kind muted small").children(KIND_LABEL[e.kind] ?? e.kind),
+                    h.span.class("lineage-title").children(clip(e.title, 140)),
+                    h.button.class("link mono").attr("type", "button").attr("title", "Open this capture in Search")
+                      .on("click", GraphPageMessage.ClickedEvidence({ event: e.id })).children(`#${e.id}`)
+                  )
+                })
+              )
+            )
+        )
     )
   }
-}).pipe(Component.provide([GetGraph.layer, GetNodeContext.layer]))
+}).pipe(Component.provide([GetRelated.layer, GetThreads.layer, GetThreadEvents.layer, SearchCaptures.layer]))
+
+// The trail after leaving the subject on screen: it joins the last few you came from.
+function leaving($: {
+  readonly model: GraphPageModel
+  readonly queries: { readonly related: AsyncResult.AsyncResult<{ readonly subject: NodeRef }, unknown> }
+}): GraphPageModel["trail"] {
+  const related = $.queries.related
+  if (!AsyncResult.isSuccess(related)) return $.model.trail
+  const shown = related.value.subject
+  const subject: SubjectArgs = $.model.subject ?? (
+    shown.kind === "thread" && shown.id !== null ? { ...NO_SUBJECT, thread: shown.id } : NO_SUBJECT
+  )
+  return [...$.model.trail, { subject, label: shown.label }].slice(-TRAIL)
+}

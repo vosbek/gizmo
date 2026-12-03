@@ -16,11 +16,27 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the report compares with origin/main
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt, llvm-tools-preview
       - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@cargo-llvm-cov
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
 
-      - name: Test
-        run: cargo test --release
+      # fmt, clippy (embedded), tests with coverage, CLAUDE.md rules. The report lands in the run
+      # summary and as an artifact; the UI checks run in the web job.
+      - name: Verify
+        run: node scripts/verify.mjs --no-web
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: verification-report
+          path: target/verify/
 
       - name: Build (Bedrock / local server)
         run: cargo build --release

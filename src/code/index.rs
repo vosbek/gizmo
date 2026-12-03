@@ -98,6 +98,8 @@ pub struct Symbol {
 
 pub fn norm(p: &Path) -> String {
     let s = p.to_string_lossy().replace('\\', "/");
+    // `canonicalize` on Windows returns verbatim paths (\\?\C:\...); agents report plain ones.
+    let s = s.strip_prefix("//?/").unwrap_or(&s);
     s.trim_end_matches('/').to_string()
 }
 
@@ -105,7 +107,9 @@ pub fn norm(p: &Path) -> String {
 pub fn git_root(dir: &Path) -> Option<PathBuf> {
     let mut cur = Some(dir);
     while let Some(d) = cur {
-        if d.join(".git").exists() {
+        let dot_git = d.join(".git");
+        // A .git file (worktree, submodule) or a .git dir git would accept (it has HEAD).
+        if dot_git.is_file() || dot_git.join("HEAD").is_file() {
             return Some(d.to_path_buf());
         }
         cur = d.parent();
@@ -113,9 +117,19 @@ pub fn git_root(dir: &Path) -> Option<PathBuf> {
     None
 }
 
+/// The system temp folder itself: never a repo worth indexing, whatever is in it.
+pub fn is_temp_root(root: &Path) -> bool {
+    let canon = |p: &Path| {
+        std::fs::canonicalize(p)
+            .map(|p| norm(&p).to_lowercase())
+            .ok()
+    };
+    canon(root).is_some() && canon(root) == canon(&std::env::temp_dir())
+}
+
 /// Register a repo (idempotent). Returns its id. Accepts any path inside the repo.
 pub fn register(store: &Store, path: &Path) -> Result<Option<i64>> {
-    let Some(root) = git_root(path) else {
+    let Some(root) = git_root(path).filter(|r| !is_temp_root(r)) else {
         return Ok(None);
     };
     let root_s = norm(&root);
@@ -497,5 +511,38 @@ impl Indexer {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn git_root_skips_broken_git_dirs_and_the_temp_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("real");
+        let inner = repo.join("src");
+        std::fs::create_dir_all(&inner).unwrap();
+        // An empty .git (as left behind in %TEMP%) isn't a repo; git agrees.
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        assert_eq!(git_root(&inner), None);
+        std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        assert_eq!(git_root(&inner), Some(repo.clone()));
+        // A worktree or submodule has a .git file.
+        let wt = tmp.path().join("wt");
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::write(wt.join(".git"), "gitdir: ../real/.git\n").unwrap();
+        assert_eq!(git_root(&wt), Some(wt.clone()));
+
+        assert!(is_temp_root(&std::env::temp_dir()));
+        assert!(!is_temp_root(&repo));
+    }
+
+    #[test]
+    fn norm_drops_the_windows_verbatim_prefix() {
+        assert_eq!(norm(Path::new(r"\\?\C:\devl\archviz\")), "C:/devl/archviz");
+        assert_eq!(norm(Path::new("C:/devl/archviz")), "C:/devl/archviz");
+        assert_eq!(norm(Path::new("/home/me/repo/")), "/home/me/repo");
     }
 }

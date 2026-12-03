@@ -7,6 +7,9 @@ export const clock = (ms: number): string =>
 export const dayName = (ms: number): string =>
   new Date(ms).toLocaleDateString([], { weekday: "long", month: "short", day: "numeric" })
 
+export const shortDate = (ms: number): string =>
+  new Date(ms).toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" })
+
 export const minutes = (m: number): string => {
   if (m < 1) return "<1m"
   const h = Math.floor(m / 60)
