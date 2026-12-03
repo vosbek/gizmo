@@ -37,6 +37,16 @@ pub struct Node {
     pub last_seen: i64,
 }
 
+#[allow(dead_code)] // read by graph.rs
+#[derive(Debug, Clone, Serialize)]
+pub struct CommitRow {
+    pub sha: String,
+    pub event_id: i64,
+    pub repo: String,
+    pub branch: String,
+    pub ts: i64,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct AppTime {
     pub app: String,
@@ -90,6 +100,16 @@ CREATE TABLE IF NOT EXISTS event_nodes (
   PRIMARY KEY (event_id, node_id)
 );
 
+-- One row per commit capture. Names only; git stays the authority for content.
+CREATE TABLE IF NOT EXISTS commits (
+  sha      TEXT PRIMARY KEY,             -- full SHA (short for commits captured before that)
+  event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+  repo     TEXT NOT NULL,
+  branch   TEXT NOT NULL,
+  ts       INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS commits_event ON commits(event_id);
+
 CREATE TABLE IF NOT EXISTS embeddings (
   event_id INTEGER PRIMARY KEY REFERENCES events(id) ON DELETE CASCADE,
   dim      INTEGER NOT NULL,
@@ -113,6 +133,42 @@ fn init_schema(conn: &Connection) -> Result<()> {
 pub fn migrate(c: &Connection) -> Result<()> {
     // Relations are queries over the fact tables now (graph.rs); pairwise edges are gone.
     c.execute_batch("DROP TABLE IF EXISTS edges")?;
+    backfill_commits(c)?;
+    Ok(())
+}
+
+/// A commit capture's text starts "<sha> on <branch> (<repo>)" (`Assistant::commit`).
+pub(crate) fn parse_commit_head(text: &str) -> Option<(String, String, String)> {
+    static HEAD: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| {
+        regex::Regex::new(r"^([0-9a-fA-F]{7,40}) on (\S+) \((.+?)\)").unwrap()
+    });
+    let c = HEAD.captures(text.lines().next()?)?;
+    Some((c[1].to_lowercase(), c[2].to_string(), c[3].to_string()))
+}
+
+/// Commit captures stored before the `commits` table existed get a row from their text.
+/// Ones that don't parse are skipped.
+fn backfill_commits(c: &Connection) -> Result<()> {
+    let todo: Vec<(i64, i64, String)> = {
+        let mut st = c.prepare(
+            "SELECT e.id, e.ts, e.text FROM events e
+             WHERE e.kind = 'commit'
+               AND NOT EXISTS (SELECT 1 FROM commits k WHERE k.event_id = e.id)",
+        )?;
+        let v = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<Result<_, _>>()?;
+        v
+    };
+    for (id, ts, text) in todo {
+        if let Some((sha, branch, repo)) = parse_commit_head(&text) {
+            c.execute(
+                "INSERT OR IGNORE INTO commits(sha, event_id, repo, branch, ts)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![sha, id, repo, branch, ts],
+            )?;
+        }
+    }
     Ok(())
 }
 
@@ -523,6 +579,55 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// Records the commit behind a commit capture. Ignored unless `sha` is 7 to 40 hex digits.
+    pub fn insert_commit(
+        &self,
+        sha: &str,
+        event_id: i64,
+        repo: &str,
+        branch: &str,
+        ts: i64,
+    ) -> Result<()> {
+        let sha = sha.trim().to_lowercase();
+        if !is_sha(&sha) {
+            return Ok(());
+        }
+        let c = self.conn.lock().unwrap();
+        c.execute(
+            "INSERT OR IGNORE INTO commits(sha, event_id, repo, branch, ts)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![sha, event_id, repo, branch, ts],
+        )?;
+        Ok(())
+    }
+
+    /// The commit whose SHA starts with `prefix` (at least 7 hex digits), newest first. A full
+    /// SHA also finds a commit stored under its short form.
+    #[allow(dead_code)] // read by graph.rs
+    pub fn commit_by_prefix(&self, prefix: &str) -> Result<Option<CommitRow>> {
+        let p = prefix.trim().to_lowercase();
+        if !is_sha(&p) {
+            return Ok(None);
+        }
+        let c = self.conn.lock().unwrap();
+        Ok(c.query_row(
+            "SELECT sha, event_id, repo, branch, ts FROM commits
+             WHERE (sha >= ?1 AND sha < ?1 || 'g') OR ?1 LIKE sha || '%'
+             ORDER BY ts DESC LIMIT 1",
+            params![p],
+            |r| {
+                Ok(CommitRow {
+                    sha: r.get(0)?,
+                    event_id: r.get(1)?,
+                    repo: r.get(2)?,
+                    branch: r.get(3)?,
+                    ts: r.get(4)?,
+                })
+            },
+        )
+        .optional()?)
+    }
+
     pub fn put_embedding(&self, event_id: i64, v: &[f32]) -> Result<()> {
         let bytes: Vec<u8> = v.iter().flat_map(|f| f.to_le_bytes()).collect();
         let c = self.conn.lock().unwrap();
@@ -556,6 +661,11 @@ impl Store {
         scored.truncate(k);
         Ok(scored)
     }
+}
+
+/// 7 to 40 hex digits: a git SHA or a usable prefix of one.
+pub fn is_sha(s: &str) -> bool {
+    (7..=40).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn upsert_node_tx(c: &Connection, e: &Entity, weight: f64) -> Result<i64> {
@@ -679,6 +789,75 @@ mod tests {
             Ok(())
         })
         .unwrap();
+    }
+
+    #[test]
+    fn backfill_parses_old_commit_events() {
+        let s = Store::open_in_memory().unwrap();
+        let good = s
+            .insert_event_at(
+                5_000,
+                "commit",
+                "git",
+                "gizmo: subject",
+                "cb1d17c on main (gizmo)
+
+subject",
+                0,
+            )
+            .unwrap();
+        s.insert_event_at(
+            6_000,
+            "commit",
+            "git",
+            "x",
+            "fix(intake): retry
+
+Files:",
+            0,
+        )
+        .unwrap();
+        s.insert_event_at(7_000, "commit", "git", "x", "work on main (gizmo)", 0)
+            .unwrap();
+        s.with_conn(|c| {
+            migrate(c)?;
+            migrate(c)
+        })
+        .unwrap();
+        let rows: Vec<(String, i64, String, String, i64)> = s
+            .with_conn(|c| {
+                let mut st = c.prepare("SELECT sha, event_id, repo, branch, ts FROM commits")?;
+                let v = st
+                    .query_map([], |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                    })?
+                    .collect::<Result<_, _>>()?;
+                Ok(v)
+            })
+            .unwrap();
+        assert_eq!(
+            rows,
+            vec![("cb1d17c".into(), good, "gizmo".into(), "main".into(), 5_000)]
+        );
+        // A full SHA finds the short one stored before full SHAs were sent, and the reverse.
+        let full = "cb1d17c0123456789abcdef0123456789abcdef0";
+        assert_eq!(s.commit_by_prefix(full).unwrap().unwrap().event_id, good);
+        assert_eq!(
+            s.commit_by_prefix("cb1d17c").unwrap().unwrap().sha,
+            "cb1d17c"
+        );
+        assert!(s.commit_by_prefix("cb1d1").unwrap().is_none(), "too short");
+        assert!(s.commit_by_prefix("%%%%%%%").unwrap().is_none());
+    }
+
+    #[test]
+    fn commit_rows_go_when_their_capture_is_deleted() {
+        let s = Store::open_in_memory().unwrap();
+        s.insert_event_at(5_000, "commit", "git", "t", "cb1d17c on main (gizmo)", 0)
+            .unwrap();
+        s.with_conn(|c| migrate(c)).unwrap();
+        s.delete_all_captures().unwrap();
+        assert!(s.commit_by_prefix("cb1d17c").unwrap().is_none());
     }
 
     #[test]

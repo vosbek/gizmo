@@ -153,6 +153,13 @@ impl Assistant {
         let id =
             self.store
                 .insert_event("commit", "git", &self.redactor.apply(&title), &text, 0)?;
+        self.store.insert_commit(
+            &c.sha,
+            id,
+            &self.redactor.apply(&c.repo),
+            &self.redactor.apply(&c.branch),
+            store::now_ms(),
+        )?;
         let mut ents = vec![Entity::new("repo", &c.repo)];
         ents.extend(crate::threads::branch_entities(&c.repo, &c.branch));
         for f in c.files.iter().take(25) {
@@ -577,6 +584,34 @@ mod tests {
                 &crate::config::PrivacyConfig::default().redact_patterns,
             )),
         }
+    }
+
+    #[test]
+    fn commit_rows_are_written_with_the_event() {
+        let a = assistant();
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        let id = a
+            .commit(&CommitIn {
+                repo: "acme/gizmo".into(),
+                branch: "main".into(),
+                sha: sha.into(),
+                subject: "Add commits table".into(),
+                body: String::new(),
+                files: vec!["src/store.rs".into()],
+                root: None,
+                hunks: vec![],
+            })
+            .unwrap();
+        let row = a.store.commit_by_prefix("0123456").unwrap().unwrap();
+        assert_eq!(
+            (
+                row.sha.as_str(),
+                row.event_id,
+                row.repo.as_str(),
+                row.branch.as_str()
+            ),
+            (sha, id, "acme/gizmo", "main")
+        );
     }
 
     #[tokio::test]
