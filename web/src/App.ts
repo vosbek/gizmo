@@ -13,16 +13,18 @@ import { AskPage } from "./pages/AskPage.ts"
 import { ContextPage } from "./pages/ContextPage.ts"
 import { GraphPage } from "./pages/GraphPage.ts"
 import { SearchPage } from "./pages/SearchPage.ts"
+import { ThreadsPage } from "./pages/ThreadsPage.ts"
 import { TodayPage } from "./pages/TodayPage.ts"
 import { WorkbenchPage } from "./pages/WorkbenchPage.ts"
 
 const TABS = [
   { value: "today", label: "Today", key: "1" },
-  { value: "work", label: "Workbench", key: "2" },
-  { value: "ask", label: "Ask", key: "3" },
-  { value: "context", label: "Context", key: "4" },
-  { value: "graph", label: "Graph", key: "5" },
-  { value: "search", label: "Search", key: "6" }
+  { value: "threads", label: "Threads", key: "2" },
+  { value: "work", label: "Workbench", key: "3" },
+  { value: "ask", label: "Ask", key: "4" },
+  { value: "context", label: "Context", key: "5" },
+  { value: "graph", label: "Graph", key: "6" },
+  { value: "search", label: "Search", key: "7" }
 ] as const
 
 const Seed = Schema.Struct({ n: Schema.Number, text: Schema.String })
@@ -93,7 +95,7 @@ export const App = Html.component({
     RequestedSearchPage: ($, { q }) => $.evolve({ tab: "search", search: bump($.model.search, { text: q }) })
   },
   subscriptions: () => [
-    // Alt+1…6 jumps between pages from anywhere, including inside a text box.
+    // Alt+1…7 jumps between pages from anywhere, including inside a text box.
     HtmlSubscription.onDocument("keydown", ({ alt, key }) => {
       const tab = TABS.find((t) => t.key === key)
       return alt && tab !== undefined ? AppMessage.PressedShortcut({ tab: tab.value }) : undefined
@@ -158,6 +160,14 @@ export const App = Html.component({
                       RequestedGraph: ({ id }) => AppMessage.RequestedGraphPage({ id }),
                       RequestedWorkbench: ({ text }) => AppMessage.RequestedWorkbenchPage({ text })
                     }
+                  })
+                )
+              ),
+              tabs.panel({ element: h.div, value: "threads" })?.children(
+                h.keepAlive((s) =>
+                  ThreadsPage(s, {
+                    key: "threads",
+                    onEmit: { RequestedWorkbench: ({ text }) => AppMessage.RequestedWorkbenchPage({ text }) }
                   })
                 )
               ),

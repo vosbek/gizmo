@@ -484,6 +484,7 @@ async fn thread_events(State(s): State<AppState>, Path(id): Path<i64>) -> ApiRes
 struct ThreadChange {
     name: Option<String>,
     status: Option<String>,
+    workstream: Option<String>,
 }
 async fn change_thread(
     State(s): State<AppState>,
@@ -495,6 +496,9 @@ async fn change_thread(
     }
     if let Some(status) = c.status {
         crate::threads::set_status(&s.store, id, &status).map_err(err)?;
+    }
+    if let Some(w) = c.workstream {
+        crate::threads::set_workstream(&s.store, id, &w).map_err(err)?;
     }
     Ok(Json(json!({ "ok": true })))
 }

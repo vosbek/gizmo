@@ -65,6 +65,7 @@ export const ThreadSummary = Schema.Struct({
   status: Schema.String,
   auto: Schema.Boolean,
   last_active: Schema.Number,
+  workstream: Schema.String,
   minutes: Schema.Number,
   minutes_total: Schema.Number,
   events: Schema.Number,
@@ -81,6 +82,7 @@ export const Handover = Schema.Struct({
   author: Schema.String,
   updated: Schema.Number,
   thread: Schema.String,
+  workstream: Schema.optionalKey(Schema.String),
   prompts: Schema.Array(HandoverNote),
   edits: Schema.Array(Schema.Struct({ path: Schema.String, count: Schema.Number })),
   commits: Schema.Array(HandoverNote)

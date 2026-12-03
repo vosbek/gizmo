@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS threads (
   name        TEXT NOT NULL,
   status      TEXT NOT NULL DEFAULT 'active',   -- active | parked | done
   auto        INTEGER NOT NULL DEFAULT 1,       -- 0 = started by hand
+  workstream  TEXT NOT NULL DEFAULT '',         -- a tag the user groups threads by
   created     INTEGER NOT NULL,
   last_active INTEGER NOT NULL
 );
@@ -42,6 +43,19 @@ CREATE TABLE IF NOT EXISTS event_threads (
 );
 CREATE INDEX IF NOT EXISTS event_threads_thread ON event_threads(thread_id);
 "#;
+
+/// Columns added after a table first shipped. Runs after SCHEMA; idempotent.
+pub fn migrate(c: &rusqlite::Connection) -> Result<()> {
+    let has: bool = c.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('threads') WHERE name = 'workstream'",
+        [],
+        |r| r.get::<_, i64>(0).map(|n| n > 0),
+    )?;
+    if !has {
+        c.execute_batch("ALTER TABLE threads ADD COLUMN workstream TEXT NOT NULL DEFAULT ''")?;
+    }
+    Ok(())
+}
 
 /// A capture naming more anchors than this is a list (a board, a search page), not one piece of work.
 const MAX_NEW_ANCHORS: usize = 3;
@@ -323,6 +337,7 @@ pub struct ThreadSummary {
     pub status: String,
     pub auto: bool,
     pub last_active: i64,
+    pub workstream: String,
     /// Focus time on this thread since `since_ms`.
     pub minutes: f64,
     pub minutes_total: f64,
@@ -340,7 +355,7 @@ pub fn list(
 ) -> Result<Vec<ThreadSummary>> {
     store.with_conn(|c| {
         let mut st = c.prepare(
-            "SELECT t.id, t.name, t.status, t.auto, t.last_active,
+            "SELECT t.id, t.name, t.status, t.auto, t.last_active, t.workstream,
                     COALESCE(SUM(CASE WHEN e.kind = 'focus' AND e.ts >= ?2 THEN e.duration_ms END), 0),
                     COALESCE(SUM(CASE WHEN e.kind = 'focus' THEN e.duration_ms END), 0),
                     COUNT(e.id)
@@ -357,9 +372,10 @@ pub fn list(
                 status: r.get(2)?,
                 auto: r.get::<_, i64>(3)? == 1,
                 last_active: r.get(4)?,
-                minutes: r.get::<_, i64>(5)? as f64 / 60_000.0,
-                minutes_total: r.get::<_, i64>(6)? as f64 / 60_000.0,
-                events: r.get(7)?,
+                workstream: r.get(5)?,
+                minutes: r.get::<_, i64>(6)? as f64 / 60_000.0,
+                minutes_total: r.get::<_, i64>(7)? as f64 / 60_000.0,
+                events: r.get(8)?,
                 anchors: vec![],
                 last_title: String::new(),
             })
@@ -420,6 +436,21 @@ pub fn set_status(store: &Store, id: i64, status: &str) -> Result<()> {
         Ok(c.execute(
             "UPDATE threads SET status = ?2 WHERE id = ?1",
             params![id, status],
+        )?)
+    })?)
+}
+
+/// Tags a thread into a workstream; empty clears it.
+pub fn set_workstream(store: &Store, id: i64, workstream: &str) -> Result<()> {
+    let w: String = workstream.split_whitespace().collect::<Vec<_>>().join(" ");
+    anyhow::ensure!(
+        w.chars().count() <= 80,
+        "a workstream name is at most 80 characters"
+    );
+    changed(store.with_conn(|c| {
+        Ok(c.execute(
+            "UPDATE threads SET workstream = ?2 WHERE id = ?1",
+            params![id, w],
         )?)
     })?)
 }
@@ -709,5 +740,53 @@ mod tests {
             0,
         );
         assert_eq!(assign(&s, b, true).unwrap(), Some(talk));
+    }
+
+    #[test]
+    fn threads_are_tagged_into_workstreams() {
+        let s = Store::open_in_memory().unwrap();
+        let a = create(&s, "claims-api · feature/retry").unwrap();
+        let b = create(&s, "CLAIM-482").unwrap();
+        let c = create(&s, "lunch").unwrap();
+        set_workstream(&s, a, "  Claims modernization ").unwrap();
+        set_workstream(&s, b, "Claims modernization").unwrap();
+        let all = list(&s, "", 0, 10).unwrap();
+        let ws = |id: i64| all.iter().find(|t| t.id == id).unwrap().workstream.clone();
+        assert_eq!(ws(a), "Claims modernization");
+        assert_eq!(ws(b), "Claims modernization");
+        assert_eq!(ws(c), "");
+        set_workstream(&s, a, "").unwrap();
+        assert_eq!(
+            list(&s, "", 0, 10)
+                .unwrap()
+                .iter()
+                .find(|t| t.id == a)
+                .unwrap()
+                .workstream,
+            ""
+        );
+        assert!(set_workstream(&s, 999, "x").is_err());
+    }
+
+    #[test]
+    fn workstream_column_is_added_to_an_older_database() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE threads (id INTEGER PRIMARY KEY, name TEXT NOT NULL,
+             status TEXT NOT NULL DEFAULT 'active', auto INTEGER NOT NULL DEFAULT 1,
+             created INTEGER NOT NULL, last_active INTEGER NOT NULL);",
+        )
+        .unwrap();
+        migrate(&conn).unwrap();
+        migrate(&conn).unwrap(); // idempotent
+        conn.execute(
+            "INSERT INTO threads(name, created, last_active) VALUES ('x', 0, 0)",
+            [],
+        )
+        .unwrap();
+        let w: String = conn
+            .query_row("SELECT workstream FROM threads", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(w, "");
     }
 }

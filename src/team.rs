@@ -35,6 +35,9 @@ pub struct Handover {
     pub author: String,
     pub updated: i64,
     pub thread: String,
+    /// The workstream the author tagged this thread into ("" when none).
+    #[serde(default)]
+    pub workstream: String,
     pub prompts: Vec<Note>,
     pub edits: Vec<FileCount>,
     pub commits: Vec<Note>,
@@ -56,7 +59,11 @@ pub struct FileCount {
 // ---------------------------------------------------------------- building (server side)
 
 /// The open thread anchored on `repo@branch`, if any.
-pub fn thread_for_branch(store: &Store, repo: &str, branch: &str) -> Result<Option<(i64, String)>> {
+pub fn thread_for_branch(
+    store: &Store,
+    repo: &str,
+    branch: &str,
+) -> Result<Option<(i64, String, String)>> {
     let Some(anchor) = crate::threads::branch_entities(repo, branch)
         .into_iter()
         .find(|e| e.kind == "branch")
@@ -65,13 +72,13 @@ pub fn thread_for_branch(store: &Store, repo: &str, branch: &str) -> Result<Opti
     };
     store.with_conn(|c| {
         Ok(c.query_row(
-            "SELECT t.id, t.name FROM thread_members tm
+            "SELECT t.id, t.name, t.workstream FROM thread_members tm
              JOIN nodes n ON n.id = tm.node_id
              JOIN threads t ON t.id = tm.thread_id
              WHERE n.kind = 'branch' AND n.key = ?1 AND tm.anchor = 1
              ORDER BY t.last_active DESC LIMIT 1",
             params![anchor.key],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?)
     })
@@ -79,7 +86,7 @@ pub fn thread_for_branch(store: &Store, repo: &str, branch: &str) -> Result<Opti
 
 /// This engineer's handover for `repo@branch`, from the thread's agent and commit captures.
 pub fn build(store: &Store, repo: &str, branch: &str, author: &str) -> Result<Option<Handover>> {
-    let Some((thread_id, thread)) = thread_for_branch(store, repo, branch)? else {
+    let Some((thread_id, thread, workstream)) = thread_for_branch(store, repo, branch)? else {
         return Ok(None);
     };
     let rows: Vec<(i64, String, String, String, String)> = store.with_conn(|c| {
@@ -138,6 +145,7 @@ pub fn build(store: &Store, repo: &str, branch: &str, author: &str) -> Result<Op
         author: author.to_string(),
         updated,
         thread,
+        workstream,
         prompts: last(prompts, MAX_PROMPTS),
         edits,
         commits: last(commits, MAX_COMMITS),
@@ -434,9 +442,14 @@ mod tests {
             &b,
         );
 
+        let (tid, _, _) = thread_for_branch(&s, "claims-api", "feature/retry")
+            .unwrap()
+            .unwrap();
+        crate::threads::set_workstream(&s, tid, "Claims modernization").unwrap();
         let h = build(&s, "claims-api", "feature/retry", "Ana")
             .unwrap()
             .expect("handover");
+        assert_eq!(h.workstream, "Claims modernization");
         assert_eq!(h.thread, "claims-api · feature/retry");
         assert_eq!(h.prompts.len(), 1);
         assert_eq!(h.prompts[0].by, "Claude Code");
@@ -484,6 +497,7 @@ mod tests {
             author: author.into(),
             updated: crate::store::now_ms(),
             thread: "r · b".into(),
+            workstream: String::new(),
             prompts: vec![Note {
                 ts: 1,
                 by: "Codex".into(),
@@ -540,6 +554,7 @@ mod tests {
             author: author(&ana),
             updated: 10,
             thread: "svc · feature/x".into(),
+            workstream: "Speed".into(),
             prompts: vec![Note {
                 ts: 10,
                 by: "Claude Code".into(),
