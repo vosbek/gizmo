@@ -461,14 +461,14 @@ export const SettingsPage = Html.component({
     },
     ClickedDiscard: ($) => {
       const s = settingsOf($.queries.settings)
-      const step = $.evolve({ changes: {}, problem: null })
+      const step = $.evolve({ changes: {}, problem: null, confirmRestart: false })
       return s === null ? step : step.emit(SettingsPageEvents.PreviewedAppearance({ ui: s.config.ui }))
     },
     SucceededSave: ($, saved) =>
       $.model.restartAfterSave
         ? $.evolve({ changes: {}, problem: null, saved, restartAfterSave: false, restarting: true, restartError: null })
           .run(RestartGizmo.make({}))
-        : $.evolve({ changes: {}, problem: null, saved }),
+        : $.evolve({ changes: {}, problem: null, saved, confirmRestart: false }),
     FailedSave: ($, problem) => $.evolve({ problem, restartAfterSave: false }),
     UpdatedKey: ($, { value }) => $.evolve({ keyDraft: value, keyNote: null }),
     ClickedSaveKey: ($) =>

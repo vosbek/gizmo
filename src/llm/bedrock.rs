@@ -37,7 +37,8 @@ pub struct Bedrock {
 impl Bedrock {
     pub async fn new(cfg: &LlmConfig) -> Result<Self> {
         let b = &cfg.bedrock;
-        if b.chat_model_unset() {
+        // Embeddings work without a chat model; `chat` says what's missing when it's called.
+        if b.chat_model_unset() && b.embed_model.trim().is_empty() {
             anyhow::bail!(crate::config::NO_INFERENCE_PROFILE);
         }
         let mut loader =
@@ -58,7 +59,11 @@ impl Bedrock {
         let sdk = loader.load().await;
         Ok(Self {
             client: Client::new(&sdk),
-            chat_model: b.chat_model.clone(),
+            chat_model: if b.chat_model_unset() {
+                String::new()
+            } else {
+                b.chat_model.clone()
+            },
             embed_model: b.embed_model.clone(),
             fold_system: b.fold_system_prompt,
             max_tokens: cfg.max_tokens,
@@ -74,6 +79,9 @@ impl Llm for Bedrock {
     }
 
     async fn chat(&self, system: &str, user: &str) -> Result<String> {
+        if self.chat_model.is_empty() {
+            anyhow::bail!(crate::config::NO_INFERENCE_PROFILE);
+        }
         let user_text = if self.fold_system && !system.is_empty() {
             format!("{system}\n\n---\n\n{user}")
         } else {
@@ -162,4 +170,50 @@ fn short(id: &str) -> &str {
 
 fn truncate(s: &str, max_chars: usize) -> String {
     s.chars().take(max_chars).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::BedrockConfig;
+    use aws_types::os_shim_internal::Env;
+
+    /// The SDK sees a temp home and no real credentials or ~/.aws.
+    async fn build_in(home: &std::path::Path, bedrock: BedrockConfig) -> Result<Bedrock> {
+        let home = home.to_str().unwrap().to_string();
+        let env = Env::from_slice(&[("HOME", &home), ("USERPROFILE", &home)]);
+        let hook: LoaderHook = std::sync::Arc::new(move |loader| loader.env(env.clone()));
+        let cfg = LlmConfig {
+            provider: "bedrock".into(),
+            bedrock,
+            ..Default::default()
+        };
+        TEST_LOADER.scope(hook, Bedrock::new(&cfg)).await
+    }
+
+    #[tokio::test]
+    async fn embeddings_only_builds_and_chat_asks_for_an_inference_profile() {
+        let tmp = tempfile::tempdir().unwrap();
+        let b = build_in(
+            tmp.path(),
+            BedrockConfig {
+                embed_model: "amazon.titan-embed-text-v2:0".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("an embed model alone is enough to build");
+        let e = b.chat("", "Hello?").await.unwrap_err();
+        assert_eq!(e.to_string(), crate::config::NO_INFERENCE_PROFILE);
+    }
+
+    #[tokio::test]
+    async fn nothing_set_fails_to_build_with_the_inference_profile_message() {
+        let tmp = tempfile::tempdir().unwrap();
+        let e = build_in(tmp.path(), BedrockConfig::default())
+            .await
+            .err()
+            .expect("fails");
+        assert_eq!(e.to_string(), crate::config::NO_INFERENCE_PROFILE);
+    }
 }
