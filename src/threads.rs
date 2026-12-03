@@ -73,8 +73,9 @@ fn member_weight(kind: &str) -> Option<i64> {
     match kind {
         "ticket" | "branch" | "pr" | "issue" | "page" | "error" => Some(2),
         "file" => Some(1),
-        "repo" => Some(0),
-        _ => None, // apps, domains, topics: everyone shares them
+        // Remembered, but they join a thread only through a capture naming its ticket or branch.
+        "repo" | "conversation" | "meeting" | "document" | "design" | "person" => Some(0),
+        _ => None, // topics and other model-made kinds
     }
 }
 

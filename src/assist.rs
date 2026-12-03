@@ -221,7 +221,7 @@ impl Assistant {
                 }
             }
         }
-        self.store.link_event(event_id, &ents, 1.0)?;
+        self.store.link_event_model(event_id, &ents)?;
         Ok(ents)
     }
 

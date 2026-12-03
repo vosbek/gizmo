@@ -97,8 +97,10 @@ CREATE TABLE IF NOT EXISTS nodes (
 CREATE TABLE IF NOT EXISTS event_nodes (
   event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
   node_id  INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+  source   TEXT NOT NULL DEFAULT 'capture',   -- capture | model (Enrich; never a relation endpoint)
   PRIMARY KEY (event_id, node_id)
 );
+CREATE INDEX IF NOT EXISTS event_nodes_node ON event_nodes(node_id);
 
 -- One row per commit capture. Names only; git stays the authority for content.
 CREATE TABLE IF NOT EXISTS commits (
@@ -133,7 +135,218 @@ fn init_schema(conn: &Connection) -> Result<()> {
 pub fn migrate(c: &Connection) -> Result<()> {
     // Relations are queries over the fact tables now (graph.rs); pairwise edges are gone.
     c.execute_batch("DROP TABLE IF EXISTS edges")?;
+    let has_source: i64 = c.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('event_nodes') WHERE name = 'source'",
+        [],
+        |r| r.get(0),
+    )?;
+    if has_source == 0 {
+        c.execute_batch(
+            "ALTER TABLE event_nodes ADD COLUMN source TEXT NOT NULL DEFAULT 'capture'",
+        )?;
+    }
     backfill_commits(c)?;
+    // The node reshape reads every stored window title, so it runs once per database.
+    let version: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version < 1 {
+        let tx = c.unchecked_transaction()?;
+        let r = reshape_nodes(&tx)?;
+        tx.execute_batch("PRAGMA user_version = 1")?;
+        tx.commit()?;
+        if r != Reshaped::default() {
+            tracing::info!(
+                "work graph migration: removed {} app/domain nodes, renamed {} conversations, \
+                 re-read {} window titles, removed {} stale nodes",
+                r.dropped,
+                r.renamed,
+                r.reparsed,
+                r.orphans
+            );
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct Reshaped {
+    dropped: usize,
+    renamed: usize,
+    reparsed: usize,
+    orphans: usize,
+}
+
+/// Kinds a window title alone produces. A capture's link to one of these is re-derived from its title.
+const TITLE_KINDS: &str = "'page','conversation','meeting','document','design'";
+
+/// One-time move to the core vocabulary: no `app` or `domain` nodes, Teams and Outlook
+/// entities become `conversation`, Enrich's links are marked as model-made, and stored window
+/// titles are read again so documents, designs, meetings and people get their own kinds.
+/// Captures keep their links and threads keep their members.
+fn reshape_nodes(c: &Connection) -> Result<Reshaped> {
+    let mut out = Reshaped::default();
+    // Until now only Enrich made these kinds.
+    c.execute(
+        "UPDATE event_nodes SET source = 'model' WHERE node_id IN
+           (SELECT id FROM nodes WHERE kind IN ('topic', 'person', 'system', 'decision'))",
+        [],
+    )?;
+    out.dropped = c.execute("DELETE FROM nodes WHERE kind IN ('app', 'domain')", [])?;
+
+    let old: Vec<(i64, String)> = {
+        let mut st = c.prepare("SELECT id, key FROM nodes WHERE kind = 'thread'")?;
+        let v = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        v
+    };
+    for (id, key) in old {
+        let existing: Option<i64> = c
+            .query_row(
+                "SELECT id FROM nodes WHERE kind = 'conversation' AND key = ?1",
+                [&key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match existing {
+            Some(into) => merge_node(c, id, into)?,
+            None => {
+                c.execute("UPDATE nodes SET kind = 'conversation' WHERE id = ?1", [id])?;
+            }
+        }
+        out.renamed += 1;
+    }
+
+    type Row = (i64, i64, String, String, String, i64);
+    let events: Vec<Row> = {
+        let mut st = c.prepare(
+            "SELECT id, ts, kind, app, title, duration_ms FROM events
+             WHERE kind IN ('focus', 'clipboard')",
+        )?;
+        let v = st
+            .query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            })?
+            .collect::<Result<_, _>>()?;
+        v
+    };
+    let titled: std::collections::HashSet<i64> = {
+        let mut st = c.prepare(&format!(
+            "SELECT DISTINCT en.event_id FROM event_nodes en JOIN nodes n ON n.id = en.node_id
+             WHERE n.kind IN ({TITLE_KINDS})"
+        ))?;
+        let v = st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        v
+    };
+    for (id, ts, kind, app, title, duration_ms) in events {
+        if crate::extract::is_editor(&app) {
+            continue;
+        }
+        // A clipboard capture's title is "<what> from <window title>".
+        let title = match kind.as_str() {
+            "clipboard" => title.split_once(" from ").map(|(_, t)| t).unwrap_or(""),
+            _ => title.as_str(),
+        };
+        let new = crate::extract::work_entities(&app, title);
+        if new.is_empty() && !titled.contains(&id) {
+            continue;
+        }
+        let linked: Vec<(i64, String, String)> = {
+            let mut st = c.prepare_cached(&format!(
+                "SELECT n.id, n.kind, n.key FROM event_nodes en JOIN nodes n ON n.id = en.node_id
+                 WHERE en.event_id = ?1 AND n.kind IN ({TITLE_KINDS})"
+            ))?;
+            let v = st
+                .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<Result<_, _>>()?;
+            v
+        };
+        let stale: Vec<i64> = linked
+            .iter()
+            .filter(|(_, k, key)| !new.iter().any(|e| &e.kind == k && &e.key == key))
+            .map(|l| l.0)
+            .collect();
+        let mut changed = !stale.is_empty();
+        for e in &new {
+            let known = linked
+                .iter()
+                .any(|(_, k, key)| k == &e.kind && key == &e.key);
+            let minutes = duration_ms as f64 / 60_000.0;
+            c.execute(
+                "INSERT INTO nodes(kind, key, label, weight, first_seen, last_seen)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?5)
+                 ON CONFLICT(kind, key) DO UPDATE SET
+                   weight = weight + CASE WHEN ?6 THEN 0 ELSE excluded.weight END,
+                   first_seen = min(first_seen, excluded.first_seen),
+                   last_seen = max(last_seen, excluded.last_seen)",
+                params![e.kind, e.key, e.label, minutes, ts, known],
+            )?;
+            let node: i64 = c.query_row(
+                "SELECT id FROM nodes WHERE kind = ?1 AND key = ?2",
+                params![e.kind, e.key],
+                |r| r.get(0),
+            )?;
+            changed |= c.execute(
+                "INSERT INTO event_nodes(event_id, node_id, source) VALUES (?1, ?2, 'capture')
+                 ON CONFLICT(event_id, node_id) DO UPDATE SET source = 'capture'
+                 WHERE source != 'capture'",
+                params![id, node],
+            )? > 0;
+            // What replaces a node takes its place in the threads that node was a member of.
+            if e.kind != "person" {
+                for old in &stale {
+                    c.execute(
+                        "INSERT OR IGNORE INTO thread_members(thread_id, node_id, anchor)
+                         SELECT thread_id, ?1, 0 FROM thread_members WHERE node_id = ?2",
+                        params![node, old],
+                    )?;
+                }
+            }
+        }
+        for old in &stale {
+            c.execute(
+                "DELETE FROM event_nodes WHERE event_id = ?1 AND node_id = ?2",
+                params![id, old],
+            )?;
+        }
+        out.reparsed += changed as usize;
+    }
+    out.orphans = c.execute(
+        &format!(
+            "DELETE FROM nodes WHERE kind IN ({TITLE_KINDS})
+               AND NOT EXISTS (SELECT 1 FROM event_nodes en WHERE en.node_id = nodes.id)"
+        ),
+        [],
+    )?;
+    Ok(out)
+}
+
+/// Folds node `from` into `into`: captures and threads that pointed at one point at the other.
+fn merge_node(c: &Connection, from: i64, into: i64) -> Result<()> {
+    c.execute(
+        "UPDATE OR IGNORE event_nodes SET node_id = ?2 WHERE node_id = ?1",
+        params![from, into],
+    )?;
+    c.execute(
+        "UPDATE OR IGNORE thread_members SET node_id = ?2 WHERE node_id = ?1",
+        params![from, into],
+    )?;
+    c.execute(
+        "UPDATE nodes SET
+           weight = weight + (SELECT weight FROM nodes WHERE id = ?1),
+           first_seen = min(first_seen, (SELECT first_seen FROM nodes WHERE id = ?1)),
+           last_seen = max(last_seen, (SELECT last_seen FROM nodes WHERE id = ?1))
+         WHERE id = ?2",
+        params![from, into],
+    )?;
+    // Rows that could not move (the target already had them) go with the node.
+    c.execute("DELETE FROM nodes WHERE id = ?1", [from])?;
     Ok(())
 }
 
@@ -383,7 +596,27 @@ impl Store {
         for e in entities {
             let id = upsert_node_tx(&tx, e, weight)?;
             tx.execute(
-                "INSERT OR IGNORE INTO event_nodes(event_id, node_id) VALUES (?1, ?2)",
+                "INSERT INTO event_nodes(event_id, node_id, source) VALUES (?1, ?2, 'capture')
+                 ON CONFLICT(event_id, node_id) DO UPDATE SET source = 'capture'",
+                params![event_id, id],
+            )?;
+            ids.push(id);
+        }
+        tx.commit()?;
+        Ok(ids)
+    }
+
+    /// Like `link_event`, for entities a model named (Enrich). They show as mentions and are
+    /// never the endpoint of a relation. A link a capture already made stays a capture link.
+    pub fn link_event_model(&self, event_id: i64, entities: &[Entity]) -> Result<Vec<i64>> {
+        let mut c = self.conn.lock().unwrap();
+        let tx = c.transaction()?;
+        let mut ids = Vec::with_capacity(entities.len());
+        for e in entities {
+            let id = upsert_node_tx(&tx, e, 1.0)?;
+            tx.execute(
+                "INSERT OR IGNORE INTO event_nodes(event_id, node_id, source)
+                 VALUES (?1, ?2, 'model')",
                 params![event_id, id],
             )?;
             ids.push(id);
@@ -513,7 +746,7 @@ impl Store {
              FROM event_nodes en
              JOIN events e ON e.id = en.event_id
              JOIN nodes n ON n.id = en.node_id
-             WHERE e.ts >= ?1 AND e.ts < ?2 AND n.kind != 'app'
+             WHERE e.ts >= ?1 AND e.ts < ?2
              GROUP BY n.id ORDER BY w DESC LIMIT ?3",
         )?;
         let rows = st.query_map(params![since_ms, until_ms, n as i64], |r| {
@@ -858,6 +1091,233 @@ Files:",
         s.with_conn(|c| migrate(c)).unwrap();
         s.delete_all_captures().unwrap();
         assert!(s.commit_by_prefix("cb1d17c").unwrap().is_none());
+    }
+
+    #[test]
+    fn migration_reshapes_old_nodes() {
+        let s = Store::open_in_memory().unwrap();
+        // An old-shape store: app and domain nodes, Teams/Outlook entities of kind `thread`,
+        // office and Figma windows recorded as pages.
+        let teams = s
+            .insert_event_at(
+                1_000,
+                "focus",
+                "Teams",
+                "Chat | Ross Geller | Microsoft Teams",
+                "",
+                60_000,
+            )
+            .unwrap();
+        s.link_event(
+            teams,
+            &[
+                Entity::new("app", "Teams"),
+                Entity::new("thread", "Ross Geller"),
+                Entity::new("ticket", "CLAIM-482"),
+            ],
+            0.0,
+        )
+        .unwrap();
+        let word = s
+            .insert_event_at(
+                2_000,
+                "focus",
+                "Word",
+                "Q3 pricing.docx - Word",
+                "",
+                120_000,
+            )
+            .unwrap();
+        s.link_event(
+            word,
+            &[
+                Entity::new("app", "Word"),
+                Entity::new("page", "Q3 pricing.docx"),
+                Entity::new("ticket", "CLAIM-482"),
+            ],
+            0.0,
+        )
+        .unwrap();
+        let figma = s
+            .insert_event_at(
+                3_000,
+                "focus",
+                "Edge",
+                "Claims flow – Figma - Profile 1 - Microsoft Edge",
+                "",
+                0,
+            )
+            .unwrap();
+        s.link_event(figma, &[Entity::new("page", "Claims flow – Figma")], 0.0)
+            .unwrap();
+        let web = s
+            .insert_event_at(
+                4_000,
+                "focus",
+                "Edge",
+                "Rust book - Profile 1 - Microsoft Edge",
+                "",
+                0,
+            )
+            .unwrap();
+        s.link_event(
+            web,
+            &[
+                Entity::new("page", "Rust book"),
+                Entity::new("domain", "rust-lang.org"),
+            ],
+            0.0,
+        )
+        .unwrap();
+        // A clipboard capture carries the nodes of the window it was copied from.
+        let clip = s
+            .insert_event_at(
+                2_500,
+                "clipboard",
+                "Word",
+                "text from Q3 pricing.docx - Word",
+                "x",
+                0,
+            )
+            .unwrap();
+        s.link_event(clip, &[Entity::new("page", "Q3 pricing.docx")], 0.0)
+            .unwrap();
+        // An Enrich result from before links carried their source.
+        let note = s
+            .insert_event_at(5_000, "note", "", "n", "ask Ross", 0)
+            .unwrap();
+        s.link_event(
+            note,
+            &[
+                Entity::new("person", "Ross"),
+                Entity::new("topic", "pricing"),
+            ],
+            1.0,
+        )
+        .unwrap();
+        for e in [teams, word] {
+            crate::threads::assign(&s, e, true).unwrap();
+        }
+        let thread: i64 = s
+            .with_conn(|c| {
+                Ok(c.query_row(
+                    "SELECT thread_id FROM event_threads WHERE event_id = ?1",
+                    [word],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        s.with_conn(|c| {
+            // As an old store had them: a model link indistinguishable from a capture, a
+            // conversation node already present under the new kind, and version 0.
+            c.execute_batch(
+                "INSERT INTO nodes(kind, key, label, first_seen, last_seen)
+                   VALUES ('conversation', 'ross geller', 'Ross Geller', 1, 1);
+                 PRAGMA user_version = 0;",
+            )?;
+            c.execute(
+                "INSERT OR IGNORE INTO thread_members(thread_id, node_id, anchor)
+                 SELECT ?1, id, 0 FROM nodes WHERE kind IN ('thread', 'page')",
+                [thread],
+            )?;
+            migrate(c)?;
+            migrate(c)
+        })
+        .unwrap();
+
+        let linked = |event: i64| -> Vec<String> {
+            s.with_conn(|c| {
+                let mut st = c.prepare(
+                    "SELECT n.kind || ':' || n.key || ':' || en.source FROM event_nodes en
+                     JOIN nodes n ON n.id = en.node_id WHERE en.event_id = ?1 ORDER BY 1",
+                )?;
+                let v = st
+                    .query_map([event], |r| r.get(0))?
+                    .collect::<Result<_, _>>()?;
+                Ok(v)
+            })
+            .unwrap()
+        };
+        assert_eq!(
+            linked(teams),
+            [
+                "conversation:ross geller:capture",
+                "person:ross geller:capture",
+                "ticket:claim-482:capture"
+            ]
+        );
+        assert_eq!(
+            linked(word),
+            [
+                "document:q3 pricing.docx:capture",
+                "ticket:claim-482:capture"
+            ]
+        );
+        assert_eq!(linked(clip), ["document:q3 pricing.docx:capture"]);
+        assert_eq!(linked(figma), ["design:claims flow:capture"]);
+        assert_eq!(linked(web), ["page:rust book:capture"]);
+        assert_eq!(linked(note), ["person:ross:model", "topic:pricing:model"]);
+
+        let (kinds, members, threads, ver): (String, String, i64, i64) = s
+            .with_conn(|c| {
+                Ok((
+                    c.query_row("SELECT group_concat(k, ',') FROM (SELECT DISTINCT kind AS k FROM nodes ORDER BY 1)", [], |r| r.get(0))?,
+                    c.query_row(
+                        "SELECT group_concat(k, ',') FROM (SELECT n.kind || ':' || n.key AS k
+                         FROM thread_members m JOIN nodes n ON n.id = m.node_id
+                         WHERE m.thread_id = ?1 ORDER BY 1)",
+                        [thread],
+                        |r| r.get(0),
+                    )?,
+                    c.query_row("SELECT COUNT(*) FROM event_threads WHERE thread_id = ?1", [thread], |r| r.get(0))?,
+                    c.query_row("PRAGMA user_version", [], |r| r.get(0))?,
+                ))
+            })
+            .unwrap();
+        assert_eq!(
+            kinds,
+            "conversation,design,document,page,person,ticket,topic"
+        );
+        assert_eq!(
+            members,
+            "conversation:ross geller,design:claims flow,document:q3 pricing.docx,page:rust book,ticket:claim-482"
+        );
+        assert_eq!(threads, 2, "both captures stay on their thread");
+        assert_eq!(ver, 1);
+    }
+
+    #[test]
+    fn enrich_links_are_model_sourced() {
+        let s = Store::open_in_memory().unwrap();
+        let e = s
+            .insert_event_at(1_000, "note", "", "n", "ask Ross", 0)
+            .unwrap();
+        s.link_event_model(
+            e,
+            &[
+                Entity::new("person", "Ross"),
+                Entity::new("topic", "pricing"),
+            ],
+        )
+        .unwrap();
+        let sources = |s: &Store| -> Vec<String> {
+            s.with_conn(|c| {
+                let mut st = c.prepare(
+                    "SELECT n.kind || ':' || en.source FROM event_nodes en
+                     JOIN nodes n ON n.id = en.node_id ORDER BY 1",
+                )?;
+                let v = st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+                Ok(v)
+            })
+            .unwrap()
+        };
+        assert_eq!(sources(&s), ["person:model", "topic:model"]);
+        // Seen in a title later: the link becomes a capture fact; the reverse never downgrades.
+        s.link_event(e, &[Entity::new("person", "Ross")], 0.0)
+            .unwrap();
+        s.link_event_model(e, &[Entity::new("person", "Ross")])
+            .unwrap();
+        assert_eq!(sources(&s), ["person:capture", "topic:model"]);
     }
 
     #[test]
