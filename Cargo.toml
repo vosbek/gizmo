@@ -1,6 +1,6 @@
 [package]
 name = "gizmo"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 description = "Always-on local work companion: captures what you do on Windows, builds a knowledge graph, and helps you think and code."
 license = "MIT"
