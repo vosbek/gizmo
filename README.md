@@ -17,24 +17,38 @@ Nothing leaves the machine unless you click an AI action.
 
 ## Morning install
 
-1. **Get the exe.** Push this repo to GitHub: the `build` workflow tests and builds `gizmo.exe`
-   and `gizmo-embedded.exe` on `windows-latest` (Actions → latest run → `gizmo-windows`
-   artifact). Tag `v0.1.0` to attach them to a release. Or build locally with
-   `cargo build --release` (rustup + VS Build Tools "Desktop development with C++").
+All you need is `gizmo.exe` (the build in `dist\gizmo.exe`). No Rust, no Node, no installer.
+Windows 10 or 11 with the WebView2 runtime (part of Windows 11 and of Edge).
+
+1. **Put the exe somewhere it can stay**, for example
+   `%LOCALAPPDATA%\Programs\Gizmo\gizmo.exe`. The exe isn't code-signed yet, so the first run
+   shows a SmartScreen warning: **More info → Run anyway** (or right-click the file →
+   Properties → Unblock).
 2. **Look around with fake data first:** `gizmo.exe --demo --open`. That uses a separate
-   database seeded with two fictional days, with capture off. Click through every page.
-3. **Point it at a model.** Run `gizmo.exe --paths`, open the `config.toml` it prints, and set
-   `[llm]` (see [Models](#models)). With no model, capture, the timeline, graph and search still work.
-4. **Run it for real:** `gizmo.exe --open`, then `gizmo.exe --install-autostart` so it starts at login.
+   database seeded with two fictional days, with capture off. Click through every page; on
+   Graph, try `CLM-482`.
+3. **Run it for real:** `gizmo.exe --open`, then `gizmo.exe --install-autostart` so it starts at
+   login. It lives in the tray. The first-run notice says what is captured.
+4. **Point it at a model** (optional). Run `gizmo.exe --paths`, open the `config.toml` it prints,
+   and set `[llm]` (see [Models](#models)). With no model, capture, the timeline, graph, search
+   and agent hooks still work.
 5. **Hooks, one click:** Context page, **Install hooks everywhere** (or `gizmo.exe hook install-all`).
    Claude Code, Codex and Copilot, whichever you have, get context hooks in your user settings,
    and every repo Gizmo knows, now or later, gets commit and push hooks (team threads).
    **Remove all hooks** (`gizmo.exe hook remove-all`) takes out only Gizmo's entries.
-   Optionally also `claude mcp add gizmo -- "C:\path\to\gizmo.exe" mcp` for the on-demand tools.
+   Optionally also `claude mcp add gizmo -- "C:\path	o\gizmo.exe" mcp` for the on-demand tools
+   (`gizmo_related` and the rest).
 6. **One repo only:** `gizmo.exe hook install` in it. The `--project` variants of `install-claude`,
    `install-codex` and `install-copilot` write repo-level agent files you can commit.
-7. **Generate the art** (optional): `cd web && pnpm install && pnpm art && pnpm build`, then rebuild the exe.
-   See [Art](#art).
+
+**Upgrading:** quit Gizmo from the tray, replace the exe, start it again. The first start converts
+the old graph once (see [The work graph](#the-work-graph)); captures, threads and settings stay.
+To try a new build without touching your real data, set `GIZMO_HOME` to an empty folder first.
+
+**Building it yourself:** `cargo build --release --features embedded` (rustup + VS Build Tools
+"Desktop development with C++"); the UI bundle is committed, so Node isn't needed. Or push to
+GitHub: the `build` workflow builds `gizmo.exe` and `gizmo-embedded.exe` on `windows-latest`.
+Art is optional: `cd web && pnpm install && pnpm art && pnpm build`, then rebuild (see [Art](#art)).
 
 `Ctrl+Alt+Space` opens Gizmo from anywhere. `Ctrl+Alt+K` stashes the clipboard as a pinned note.
 Both are configurable under `[hotkeys]` and chosen to avoid VS Code, IntelliJ and Office bindings.

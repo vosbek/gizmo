@@ -370,8 +370,10 @@ pub fn resolve(store: &Store, name: &str) -> Result<Vec<Subject>> {
         for id in st.query_map([&name], |r| r.get(0))? {
             push(Subject::Thread(id?));
         }
+        // A symbol's key holds its repo and path; a partial name must match the symbol itself.
         let mut st = c.prepare(&format!(
-            "SELECT id FROM nodes WHERE key LIKE ?1 ESCAPE '\\' OR lower(label) LIKE ?1 ESCAPE '\\'
+            "SELECT id FROM nodes
+             WHERE lower(label) LIKE ?1 ESCAPE '\\' OR (kind <> 'symbol' AND key LIKE ?1 ESCAPE '\\')
              ORDER BY kind IN ({code}) DESC, last_seen DESC, id DESC LIMIT 8"
         ))?;
         for id in st.query_map([&like], |r| r.get(0))? {
@@ -1941,6 +1943,31 @@ mod tests {
         assert!(resolve(&s, "%").unwrap().is_empty());
         assert!(resolve(&s, "  ").unwrap().is_empty());
     }
+
+    #[test]
+    fn a_repo_name_does_not_match_every_symbol_under_it() {
+        let s = Store::open_in_memory().unwrap();
+        s.with_conn(|c| {
+            c.execute_batch(
+                "INSERT INTO nodes (kind, key, label, weight, first_seen, last_seen) VALUES
+                 ('repo', 'svc', 'acme/svc', 1, 10, 10),
+                 ('symbol', 'svc/src/a.rs#run', 'run', 1, 30, 30),
+                 ('symbol', 'other/src/b.rs#svc_client', 'svc_client', 1, 20, 20);",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let found = resolve(&s, "svc").unwrap();
+        // The repo, then the symbol whose own name contains it; not `run`, which only lives there.
+        assert_eq!(
+            found,
+            [
+                node(&s, "repo", "svc"),
+                node(&s, "symbol", "other/src/b.rs#svc_client")
+            ]
+        );
+    }
+
     // ------------------------------------------------------------ code relations
 
     struct Quiet;
