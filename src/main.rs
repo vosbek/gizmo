@@ -215,6 +215,9 @@ fn main() -> Result<()> {
     }
 
     let mut cfg = config::Config::load_or_create(&paths.config_file)?;
+    // As the user wrote it: Settings edits and saves this, so the policy never overwrites
+    // their preferences in the file. `cfg` is what runs.
+    let saved = cfg.clone();
     let policy = config::Policy::load();
     cfg.apply(&policy);
     tracing::info!(
@@ -335,7 +338,7 @@ fn main() -> Result<()> {
             retention_days: cfg.capture.retention_days,
             demo: demo_mode,
         }),
-        config: Arc::new(std::sync::Mutex::new(cfg.clone())),
+        config: Arc::new(std::sync::Mutex::new(saved)),
         started,
     };
     let addr = SocketAddr::from(([127, 0, 0, 1], cfg.port));

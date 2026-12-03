@@ -28,7 +28,8 @@ pub struct AppState {
     pub index_kick: Arc<AtomicBool>,
     pub prompt_budget: usize,
     pub info: Arc<Info>,
-    /// The config as saved (policy applied); Settings reads and replaces it.
+    /// The config as the user saved it, policy not applied: Settings edits and saves this.
+    /// What runs is `effective`: this with the policy applied.
     pub config: Arc<Mutex<Config>>,
     /// The config this process started with: restart fields apply only after a restart.
     pub started: Arc<Config>,
@@ -592,8 +593,14 @@ async fn about(State(s): State<AppState>) -> ApiResult {
     })
     .await
     .map_err(|e| err(e.into()))?;
+    // Policy-limited values as they are now (after any save), not as they were at startup.
+    let mut info = json!(*s.info);
+    let eff = effective(&s);
+    info["ocr"] = json!(eff.capture.ocr);
+    info["team_share"] = json!(eff.team.share);
+    info["retention_days"] = json!(eff.capture.retention_days);
     Ok(Json(json!({
-        "info": *s.info,
+        "info": info,
         "autostart": autostart,
         "notice_ack": ack,
         "model": s.assistant.llm().name(),
@@ -683,7 +690,7 @@ struct HandoverReq {
 /// What the pre-push hook publishes for this branch (null when there's nothing to share).
 async fn team_handover(State(s): State<AppState>, Json(r): Json<HandoverReq>) -> ApiResult {
     // Saved settings (validated against the policy), so turning sharing off applies at once.
-    if !current(&s).team.share {
+    if !effective(&s).team.share {
         return Ok(Json(serde_json::Value::Null)); // sharing is off ([team] share, or the admin's policy)
     }
     let h = crate::team::build(&s.store, &r.repo, &r.branch, &r.author).map_err(err)?;
@@ -759,6 +766,13 @@ fn current(s: &AppState) -> Config {
     s.config.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
+/// The saved config with the administrator's policy applied: what Gizmo actually does.
+fn effective(s: &AppState) -> Config {
+    let mut c = current(s);
+    c.apply(&s.info.policy);
+    c
+}
+
 /// Whether `cfg` differs from what this process started with in a field that needs a restart.
 fn restart_needed(started: &Config, cfg: &Config) -> bool {
     let parts = |c: &Config| json!([c.port, c.hotkeys, c.capture, c.privacy, c.code]);
@@ -816,8 +830,11 @@ fn settings_json(
 ) -> serde_json::Value {
     let mut shown = cfg.clone();
     shown.llm.anthropic.api_key = String::new();
+    let mut eff = shown.clone();
+    eff.apply(policy);
     json!({
         "config": shown,
+        "effective": eff,
         "locked": locked(policy),
         "policy": policy,
         "restart": RESTART_FIELDS,
@@ -835,7 +852,7 @@ async fn get_settings(State(s): State<AppState>) -> ApiResult {
             .await
             .map_err(|e| err(e.into()))?
     };
-    let restart = restart_needed(&s.started, &cfg);
+    let restart = restart_needed(&s.started, &effective(&s));
     Ok(Json(settings_json(&cfg, &s.info.policy, key, restart)))
 }
 
@@ -915,7 +932,7 @@ async fn put_settings(State(s): State<AppState>, Json(r): Json<SettingsReq>) -> 
         Ok(c) => c,
         Err(e) => return (StatusCode::BAD_REQUEST, Json(e)).into_response(),
     };
-    if let Err(e) = new.validate(&s.info.policy) {
+    if let Err(e) = new.validate_change(&cur, &s.info.policy) {
         return (StatusCode::BAD_REQUEST, Json(e)).into_response();
     }
     let path = std::path::PathBuf::from(&s.info.config_file);
@@ -933,7 +950,7 @@ async fn put_settings(State(s): State<AppState>, Json(r): Json<SettingsReq>) -> 
         None
     };
     let mut out = json!({
-        "restart_needed": restart_needed(&s.started, &new),
+        "restart_needed": restart_needed(&s.started, &effective(&s)),
         "model": s.assistant.llm().name(),
     });
     if let Some(e) = model_error {
@@ -948,6 +965,8 @@ struct KeyReq {
 }
 /// Saves the Claude API key to Credential Manager (an empty key removes it).
 async fn put_key(State(s): State<AppState>, Json(r): Json<KeyReq>) -> Response {
+    // Same lock as saving settings, so a provider switch can't race this rebuild.
+    let _one = SAVING.lock().await;
     let key = r.key.trim().to_string();
     if key.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return field_error("key", "A key has no spaces in it; paste just the key.");
@@ -1090,6 +1109,74 @@ mod tests {
         let mut c = started.clone();
         c.port = 7999;
         assert!(restart_needed(&started, &c));
+    }
+
+    #[tokio::test]
+    async fn saving_keeps_policy_limited_preferences_in_the_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.toml");
+        std::fs::write(&path, "[capture]\nocr = true\nretention_days = 0\n").unwrap();
+        let saved = Config::load_or_create(&path).unwrap();
+        let policy = Policy {
+            allow_ocr: false,
+            allow_team_share: true,
+            max_retention_days: 30,
+        };
+        let mut started = saved.clone();
+        started.apply(&policy);
+        let store = Store::open(&tmp.path().join("gizmo.db")).unwrap();
+        let s = AppState {
+            store: store.clone(),
+            assistant: Arc::new(Assistant::new(
+                store,
+                Arc::new(crate::llm::NoLlm),
+                Arc::new(crate::extract::Redactor::new(&[])),
+            )),
+            paused: Arc::new(AtomicBool::new(false)),
+            port: 7878,
+            index_kick: Arc::new(AtomicBool::new(false)),
+            prompt_budget: 1800,
+            info: Arc::new(Info {
+                version: "test",
+                commit: "test",
+                config_file: path.display().to_string(),
+                db_file: String::new(),
+                log_dir: String::new(),
+                policy_file: String::new(),
+                policy: policy.clone(),
+                ocr: false,
+                team_share: true,
+                retention_days: 30,
+                demo: false,
+            }),
+            config: Arc::new(Mutex::new(saved.clone())),
+            started: Arc::new(started),
+        };
+        let body = json!({ "config": { "ui": { "text_scale": 120 } } });
+        let r = put_settings(
+            State(s.clone()),
+            Json(serde_json::from_value(body).unwrap()),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let back = Config::load_or_create(&path).unwrap();
+        assert!(back.capture.ocr, "the user's preference stays in the file");
+        assert_eq!(back.capture.retention_days, 0);
+        assert_eq!(back.ui.text_scale, 120);
+        let eff = effective(&s);
+        assert!(!eff.capture.ocr, "the policy still wins when running");
+        assert_eq!(eff.capture.retention_days, 30);
+
+        // Raising a limited field is still refused, and nothing is written.
+        let before = std::fs::read_to_string(&path).unwrap();
+        let body = json!({ "config": { "capture": { "retention_days": 60 } } });
+        let r = put_settings(
+            State(s.clone()),
+            Json(serde_json::from_value(body).unwrap()),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
     }
 
     #[test]

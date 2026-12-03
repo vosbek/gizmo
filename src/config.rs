@@ -561,6 +561,28 @@ impl Config {
         Ok(())
     }
 
+    /// `validate` for a save from Settings. A policy-limited field the user left as it was in
+    /// `before` passes (the file keeps their preference; the policy still wins when running);
+    /// changing one to something the policy doesn't allow is an error.
+    pub fn validate_change(
+        &self,
+        before: &Config,
+        policy: &Policy,
+    ) -> std::result::Result<(), FieldError> {
+        let mut check = self.clone();
+        if check.capture.ocr == before.capture.ocr {
+            check.capture.ocr &= policy.allow_ocr;
+        }
+        if check.team.share == before.team.share {
+            check.team.share &= policy.allow_team_share;
+        }
+        let max = policy.max_retention_days;
+        if max > 0 && check.capture.retention_days == before.capture.retention_days {
+            check.capture.retention_days = max;
+        }
+        check.validate(policy)
+    }
+
     /// Writes this config into `path`, keeping what's already there that Gizmo doesn't manage:
     /// comments, formatting, unknown keys. `[llm.anthropic].api_key` is never written: a legacy
     /// key in the file stays as it is, and keys are saved only to Credential Manager.
@@ -849,6 +871,34 @@ answer = 42
         c.capture.ocr = false;
         c.team.share = true;
         assert_eq!(field_err(&c, &strict), "team.share");
+    }
+
+    #[test]
+    fn validate_change_lets_unchanged_policy_fields_through() {
+        let strict = Policy {
+            allow_ocr: false,
+            allow_team_share: false,
+            max_retention_days: 30,
+        };
+        let mut before = Config::default();
+        before.capture.retention_days = 0;
+        let mut c = before.clone();
+        c.ui.text_scale = 120;
+        assert!(c.validate_change(&before, &strict).is_ok());
+        let mut raised = before.clone();
+        raised.capture.retention_days = 60;
+        assert_eq!(
+            raised.validate_change(&before, &strict).unwrap_err().field,
+            "capture.retention_days"
+        );
+        let mut off = before.clone();
+        off.capture.ocr = false;
+        let mut on = off.clone();
+        on.capture.ocr = true;
+        assert_eq!(
+            on.validate_change(&off, &strict).unwrap_err().field,
+            "capture.ocr"
+        );
     }
 
     #[test]
