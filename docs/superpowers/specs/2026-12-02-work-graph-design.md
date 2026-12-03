@@ -93,8 +93,8 @@ Relations (each a named query; captured facts live in `events` and `event_nodes`
 | `copied_from` | clipboard text taken while a subject was in front | the clipboard capture and the focus capture around it |
 
 **People (owner's decision):** names can be shared anywhere. `person` nodes are ordinary subjects:
-they appear in packs, `gizmo_related` results, the inspector and team handovers like any other
-subject. Retention and "Delete my data" cover them like everything else. (The rule that personal
+they appear in packs, `gizmo_related` results and the inspector like any other subject, and names
+inside shared prompts and commits are not filtered (handovers: see the calls below). Retention and "Delete my data" cover them like everything else. (The rule that personal
 captures such as window titles, screen text and clipboard are never shared still stands; a name is
 not a capture.)
 
@@ -123,6 +123,11 @@ so `part_of` connects code and non-code work with no new mechanism.
   (`capture` default, `model` for Enrich). Model-made links are shown as mentions, flagged, and never
   used as relation endpoints (review call `enrich-entities`). Title-derived and model-derived "Ross"
   share one node; only capture links feed `with`.
+- **Team handovers don't change.** `team::build` keeps sharing only agent and commit facts. Names that
+  appear in those (a prompt that says "ask Ross") are not filtered, since names may be shared. Person,
+  conversation, meeting, document and design subjects are *not* added to handovers, because they
+  come from window titles, which never leave the machine. A person node in a handover would have to
+  carry its `with` relation, which is a window title.
 - **One `file` kind.** Whether a file is code is whether it resolves into an indexed repo. Phase 2's
   `repo/path` resolver covers every file inside a known repo; others keep basename keys.
 
