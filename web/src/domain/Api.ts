@@ -212,3 +212,120 @@ export const About = Schema.Struct({
 })
 export type About = typeof About.Type
 export const AboutTag = Query.Tag("about")
+
+// ------------------------------------------------------------------ settings
+
+// GET /api/settings: `config` is what the user saved (edit these), `effective` has the
+// administrator's policy applied (show these on locked fields). The API key never appears.
+export const UiSettings = Schema.Struct({
+  text_scale: Schema.Number,
+  reduce_motion: Schema.String,
+  high_contrast: Schema.Boolean,
+  density: Schema.String,
+  underline_links: Schema.Boolean,
+  hidden_tabs: Schema.Array(Schema.String)
+})
+export type UiSettings = typeof UiSettings.Type
+
+export const GizmoConfig = Schema.Struct({
+  port: Schema.Number,
+  capture: Schema.Struct({
+    enabled: Schema.Boolean,
+    poll_ms: Schema.Number,
+    idle_after_secs: Schema.Number,
+    clipboard: Schema.Boolean,
+    clipboard_max_chars: Schema.Number,
+    ocr: Schema.Boolean,
+    ocr_max_chars: Schema.Number,
+    retention_days: Schema.Number
+  }),
+  privacy: Schema.Struct({
+    exclude_apps: Schema.Array(Schema.String),
+    exclude_title_contains: Schema.Array(Schema.String),
+    redact_patterns: Schema.Array(Schema.String),
+    auto_enrich: Schema.Boolean
+  }),
+  llm: Schema.Struct({
+    provider: Schema.String,
+    anthropic: Schema.Struct({ model: Schema.String, base_url: Schema.String }),
+    bedrock: Schema.Struct({
+      region: Schema.String,
+      aws_profile: Schema.String,
+      chat_model: Schema.String,
+      embed_model: Schema.String,
+      fold_system_prompt: Schema.Boolean,
+      sso_start_url: Schema.String,
+      sso_region: Schema.String,
+      sso_account_id: Schema.String,
+      sso_role_name: Schema.String
+    }),
+    local: Schema.Struct({ base_url: Schema.String, model: Schema.String }),
+    embedded: Schema.Struct({ gguf_path: Schema.String, tokenizer_path: Schema.String }),
+    max_tokens: Schema.Number,
+    temperature: Schema.Number
+  }),
+  hotkeys: Schema.Struct({ open: Schema.String, stash_clipboard: Schema.String }),
+  code: Schema.Struct({
+    enabled: Schema.Boolean,
+    roots: Schema.Array(Schema.String),
+    reindex_secs: Schema.Number,
+    prompt_budget_tokens: Schema.Number
+  }),
+  team: Schema.Struct({ share: Schema.Boolean }),
+  ui: UiSettings
+})
+export type GizmoConfig = typeof GizmoConfig.Type
+
+export const KeyState = Schema.Struct({ set: Schema.Boolean, mask: Schema.String, source: Schema.String })
+export type KeyState = typeof KeyState.Type
+
+export const Settings = Schema.Struct({
+  config: GizmoConfig,
+  effective: GizmoConfig,
+  locked: Schema.Array(Schema.String),
+  restart: Schema.Array(Schema.String),
+  restart_needed: Schema.Boolean,
+  policy: Schema.Struct({
+    allow_ocr: Schema.Boolean,
+    allow_team_share: Schema.Boolean,
+    max_retention_days: Schema.Number
+  }),
+  key: KeyState,
+  providers: Schema.Array(Schema.String)
+})
+export type Settings = typeof Settings.Type
+export const SettingsTag = Query.Tag("settings")
+
+// GET /api/llm/sso/status (src/sso.rs `Status`).
+export const SsoStatus = Schema.Struct({
+  state: Schema.Literals(["signed_out", "pending", "signed_in", "expired", "unreachable"]),
+  user_code: Schema.optionalKey(Schema.String),
+  verify_url: Schema.optionalKey(Schema.String),
+  session_ends: Schema.optionalKey(Schema.String),
+  renews: Schema.Boolean,
+  error: Schema.optionalKey(Schema.String)
+})
+export type SsoStatus = typeof SsoStatus.Type
+
+export const SsoAccount = Schema.Struct({ id: Schema.String, name: Schema.String, roles: Schema.Array(Schema.String) })
+export type SsoAccount = typeof SsoAccount.Type
+
+// A 400 from the settings routes names the field: `{ field, message }`.
+export const FieldProblem = Schema.Struct({ field: Schema.String, message: Schema.String })
+export type FieldProblem = typeof FieldProblem.Type
+
+export const putJson = <A>(path: string, body: unknown): Effect.Effect<A, ApiError> =>
+  request("PUT", path, body) as Effect.Effect<A, ApiError>
+
+// An ApiError's message is the response body; a field error's body is JSON naming the field.
+export const fieldProblem = (e: ApiError, fallback: string): FieldProblem => {
+  try {
+    const parsed = JSON.parse(e.message) as Partial<FieldProblem>
+    if (typeof parsed.field === "string" && typeof parsed.message === "string") {
+      return { field: parsed.field, message: parsed.message }
+    }
+  } catch {
+    // Not JSON: a plain message.
+  }
+  return { field: fallback, message: e.message }
+}

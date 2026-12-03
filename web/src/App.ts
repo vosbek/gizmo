@@ -2,8 +2,9 @@
 // five pages. Pages are kept alive so a half-written paste or a settled graph
 // survives switching tabs. A page opened *with* something (a clip, a node, a
 // question) is re-keyed so it starts fresh with that seed.
-import { AboutTag, ApiError, postJson } from "#domain/Api"
-import { GetAbout, GetStatus } from "#queries/Gizmo"
+import { AboutTag, ApiError, UiSettings, postJson } from "#domain/Api"
+import { ALWAYS_SHOWN, TABS } from "#domain/Tabs"
+import { GetAbout, GetSettings, GetStatus } from "#queries/Gizmo"
 import { Command, Component, Head, UiSchema } from "@effect/ui"
 import { Switch, Tabs } from "@effect/ui-kit"
 import { Html, HtmlSubscription } from "@effect/ui/html"
@@ -14,20 +15,11 @@ import { ContextPage } from "./pages/ContextPage.ts"
 import { GraphPage } from "./pages/GraphPage.ts"
 import { HelpPage } from "./pages/HelpPage.ts"
 import { SearchPage } from "./pages/SearchPage.ts"
+import { SettingsPage } from "./pages/SettingsPage.ts"
 import { ThreadsPage } from "./pages/ThreadsPage.ts"
 import { TodayPage } from "./pages/TodayPage.ts"
 import { WorkbenchPage } from "./pages/WorkbenchPage.ts"
 
-const TABS = [
-  { value: "today", label: "Today", key: "1" },
-  { value: "threads", label: "Threads", key: "2" },
-  { value: "work", label: "Workbench", key: "3" },
-  { value: "ask", label: "Ask", key: "4" },
-  { value: "context", label: "Context", key: "5" },
-  { value: "graph", label: "Graph", key: "6" },
-  { value: "search", label: "Search", key: "7" },
-  { value: "help", label: "Help", key: "8" }
-] as const
 
 // The page survives a reload (the window reloads when Gizmo restarts): it's kept in the URL hash.
 const initialTab = (): string => {
@@ -54,6 +46,9 @@ export const AppMessage = UiSchema.TaggedEnum({
   RequestedAskPage: { question: Schema.String },
   RequestedSearchPage: { q: Schema.String },
   ClickedHelp: {},
+  ClickedSettings: {},
+  RequestedSettingsPage: {},
+  PreviewedAppearanceSettings: { ui: UiSettings },
   ClickedDismissNotice: {},
   SucceededAckNotice: {}
 })
@@ -98,7 +93,9 @@ const AppModel = Schema.Struct({
   work: Seed,
   ask: Seed,
   search: Seed,
-  graph: SubjectSeed
+  graph: SubjectSeed,
+  // Appearance being tried on Settings, before it's saved.
+  preview: Schema.NullOr(UiSettings)
 })
 
 const bump = <A extends { readonly n: number }>(seed: A, patch: Omit<A, "n">): A => ({ ...seed, ...patch, n: seed.n + 1 })
@@ -109,7 +106,8 @@ export const App = Html.component({
   message: AppMessage,
   queries: {
     status: { query: GetStatus, args: () => ({}) },
-    about: { query: GetAbout, args: () => ({}) }
+    about: { query: GetAbout, args: () => ({}) },
+    settings: { query: GetSettings, args: () => ({}) }
   }
 }).make({
   init: () => ({
@@ -119,12 +117,16 @@ export const App = Html.component({
     work: { n: 0, text: "" },
     ask: { n: 0, text: "" },
     search: { n: 0, text: "" },
-    graph: { n: 0, node: null, thread: null }
+    graph: { n: 0, node: null, thread: null },
+    preview: null
   }),
   update: {
     SelectedTab: ($, { value }) => $.evolve({ tab: value }).run(RememberTab.make({ tab: value }).pipe(Command.asNoop)),
     PressedShortcut: ($, { tab }) => $.evolve({ tab }).run(RememberTab.make({ tab }).pipe(Command.asNoop)),
     ClickedHelp: ($) => $.evolve({ tab: "help" }).run(RememberTab.make({ tab: "help" }).pipe(Command.asNoop)),
+    ClickedSettings: ($) => $.evolve({ tab: "settings" }).run(RememberTab.make({ tab: "settings" }).pipe(Command.asNoop)),
+    RequestedSettingsPage: ($) => $.evolve({ tab: "settings" }).run(RememberTab.make({ tab: "settings" }).pipe(Command.asNoop)),
+    PreviewedAppearanceSettings: ($, { ui }) => $.evolve({ preview: ui }),
     ClickedDismissNotice: ($) => $.evolve({ noticeClosed: true }).run(AckNotice.make({})),
     SucceededAckNotice: ($) => $.model,
     ToggledCapture: ($, { checked }) => $.evolve({ paused: !checked }).run(SetPaused.make({ paused: !checked })),
@@ -140,9 +142,11 @@ export const App = Html.component({
       $.evolve({ tab: "search", search: bump($.model.search, { text: q }) }).run(RememberTab.make({ tab: "search" }).pipe(Command.asNoop))
   },
   subscriptions: () => [
-    // Alt+1…8 jumps between pages from anywhere, including inside a text box; F1 opens Help.
-    HtmlSubscription.onDocument("keydown", ({ alt, key }) => {
+    // Alt+1…9 jumps between pages from anywhere, including inside a text box; F1 opens Help,
+    // Ctrl+, opens Settings.
+    HtmlSubscription.onDocument("keydown", ({ alt, ctrl, key }) => {
       if (key === "F1") return AppMessage.PressedShortcut({ tab: "help" })
+      if (ctrl && !alt && key === ",") return AppMessage.PressedShortcut({ tab: "settings" })
       const tab = TABS.find((t) => t.key === key)
       return alt && tab !== undefined ? AppMessage.PressedShortcut({ tab: tab.value }) : undefined
     }, { preventDefault: true })
@@ -154,8 +158,24 @@ export const App = Html.component({
     const serverPaused = online ? status.value.paused : false
     const capturing = !(model.paused ?? serverPaused)
     const about = h.queries.about
+    const settings = h.queries.settings
+    const ui: UiSettings | null = model.preview ?? (AsyncResult.isSuccess(settings) ? settings.value.config.ui : null)
+    const hidden = ui?.hidden_tabs ?? []
+    // The current page stays in the rail even when hidden, so the selection has somewhere to be.
+    const shownTabs = TABS.filter((t) => ALWAYS_SHOWN.includes(t.value) || !hidden.includes(t.value) || t.value === model.tab)
+    const visible = new Set<string>(shownTabs.map((t) => t.value))
     const showNotice = AsyncResult.isSuccess(about) && !about.value.notice_ack && !about.value.info.demo && !model.noticeClosed
-    return h.div.class("shell").children(
+    return h.div
+      .class(
+        "shell",
+        ui?.reduce_motion === "on" && "reduce-motion",
+        (ui === null || ui.reduce_motion === "system") && "reduce-motion-system",
+        ui?.high_contrast === true && "high-contrast",
+        ui?.density === "compact" && "compact",
+        ui?.underline_links === true && "underline-links"
+      )
+      .style({ "--text-scale": ui === null ? false : String(ui.text_scale / 100) })
+      .children(
       h.header.class("topbar").children(
         h.div.class("brand").children(
           h.svg.attrs({ viewBox: "0 0 32 32", width: "22", height: "22", "aria-hidden": "true" }).children(
@@ -168,6 +188,14 @@ export const App = Html.component({
           online ? status.value.model : AsyncResult.isFailure(status) ? "offline" : "…"
         ),
         h.span.class("spacer"),
+        h.button.class("help-btn").attrs({ type: "button", title: "Settings (Ctrl+,)", "aria-label": "Settings" })
+          .on("click", AppMessage.ClickedSettings())
+          .children(
+            h.svg.attrs({ viewBox: "0 0 24 24", width: "15", height: "15", "aria-hidden": "true" }).class("gear").children(
+              h.circle.attrs({ cx: "12", cy: "12", r: "7.5", fill: "none", stroke: "currentColor", "stroke-width": "3.2", "stroke-dasharray": "2.95 2.95" }),
+              h.circle.attrs({ cx: "12", cy: "12", r: "5.6", fill: "none", stroke: "currentColor", "stroke-width": "1.8" })
+            )
+          ),
         h.button.class("help-btn").attrs({ type: "button", title: "Help (F1)", "aria-label": "Help" })
           .on("click", AppMessage.ClickedHelp())
           .children("?"),
@@ -184,13 +212,13 @@ export const App = Html.component({
       ),
       Tabs(h, {
         key: "nav",
-        props: { value: model.tab, tabs: TABS.map((t) => ({ value: t.value })), orientation: "vertical" },
+        props: { value: model.tab, tabs: shownTabs.map((t) => ({ value: t.value })), orientation: "vertical" },
         onEmit: { Selected: ({ value }) => AppMessage.SelectedTab({ value }) },
         view: (tabs) =>
           tabs.root(h.div.class("body")).children(
             h.nav.class("rail").children(
               tabs.list(h.div.class("rail-list").attr("aria-label", "Pages")).children(
-                TABS.map((t) =>
+                shownTabs.map((t) =>
                   tabs.tab({ element: h.button.key(t.value).class("rail-tab"), value: t.value }).children(
                     h.span.children(t.label),
                     h.kbd.class("rail-key").children(`Alt ${t.key}`)
@@ -221,7 +249,7 @@ export const App = Html.component({
                   h.button.class("link").attr("type", "button").on("click", AppMessage.ClickedHelp()).children("Read more")
                 )
               ),
-              tabs.panel({ element: h.div, value: "today" })?.children(
+              visible.has("today") && tabs.panel({ element: h.div, value: "today" })?.children(
                 h.keepAlive((s) =>
                   TodayPage(s, {
                     key: "today",
@@ -232,7 +260,7 @@ export const App = Html.component({
                   })
                 )
               ),
-              tabs.panel({ element: h.div, value: "threads" })?.children(
+              visible.has("threads") && tabs.panel({ element: h.div, value: "threads" })?.children(
                 h.keepAlive((s) =>
                   ThreadsPage(s, {
                     key: "threads",
@@ -243,13 +271,13 @@ export const App = Html.component({
                   })
                 )
               ),
-              tabs.panel({ element: h.div, value: "work" })?.children(
+              visible.has("work") && tabs.panel({ element: h.div, value: "work" })?.children(
                 h.keepAlive(
                   ({ key, model }) => key === `work-${model.work.n}`,
                   (s) => WorkbenchPage(s, { key: `work-${model.work.n}`, props: { initialText: model.work.text } })
                 )
               ),
-              tabs.panel({ element: h.div, value: "ask" })?.children(
+              visible.has("ask") && tabs.panel({ element: h.div, value: "ask" })?.children(
                 h.keepAlive(
                   ({ key, model }) => key === `ask-${model.ask.n}`,
                   (s) =>
@@ -260,10 +288,10 @@ export const App = Html.component({
                     })
                 )
               ),
-              tabs.panel({ element: h.div, value: "context" })?.children(
+              visible.has("context") && tabs.panel({ element: h.div, value: "context" })?.children(
                 h.keepAlive((s) => ContextPage(s, { key: "context" }))
               ),
-              tabs.panel({ element: h.div, value: "graph" })?.children(
+              visible.has("graph") && tabs.panel({ element: h.div, value: "graph" })?.children(
                 h.keepAlive(
                   ({ key, model }) => key === `graph-${model.graph.n}`,
                   (s) =>
@@ -277,10 +305,20 @@ export const App = Html.component({
                     })
                 )
               ),
-              tabs.panel({ element: h.div, value: "help" })?.children(
-                h.keepAlive((s) => HelpPage(s, { key: "help" }))
+              visible.has("help") && tabs.panel({ element: h.div, value: "help" })?.children(
+                h.keepAlive((s) =>
+                  HelpPage(s, { key: "help", onEmit: { RequestedSettings: () => AppMessage.RequestedSettingsPage() } })
+                )
               ),
-              tabs.panel({ element: h.div, value: "search" })?.children(
+              visible.has("settings") && tabs.panel({ element: h.div, value: "settings" })?.children(
+                h.keepAlive((s) =>
+                  SettingsPage(s, {
+                    key: "settings",
+                    onEmit: { PreviewedAppearance: ({ ui }) => AppMessage.PreviewedAppearanceSettings({ ui }) }
+                  })
+                )
+              ),
+              visible.has("search") && tabs.panel({ element: h.div, value: "search" })?.children(
                 h.keepAlive(
                   ({ key, model }) => key === `search-${model.search.n}`,
                   (s) =>
@@ -299,4 +337,4 @@ export const App = Html.component({
       })
     )
   }
-}).pipe(Component.provide([GetStatus.layer, GetAbout.layer, SetPaused.layer, AckNotice.layer]))
+}).pipe(Component.provide([GetStatus.layer, GetAbout.layer, GetSettings.layer, SetPaused.layer, AckNotice.layer]))

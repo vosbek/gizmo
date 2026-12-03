@@ -1,49 +1,19 @@
-// Help: how to use Gizmo, what it captures and shares, a FAQ, and this install's
-// details (version, where files live, start at login, the log, deleting your data).
-import { AboutTag, ApiError, EventsTag, postJson } from "#domain/Api"
+// Help: how to use Gizmo, what it captures and shares, and a FAQ. This install's details and
+// deleting your data are on Settings.
 import { ErrorNote } from "#components/Views"
 import { GetAbout } from "#queries/Gizmo"
-import { Command, Component, UiSchema } from "@effect/ui"
-import { Button } from "@effect/ui-kit"
+import { Component, UiSchema } from "@effect/ui"
 import { Html } from "@effect/ui/html"
-import { Effect, Schema } from "effect"
+import { Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
 
 export const HelpPageMessage = UiSchema.TaggedEnum({
-  ClickedAutostart: { on: Schema.Boolean },
-  ClickedOpenLogs: {},
-  UpdatedConfirm: { value: Schema.String },
-  SubmittedDelete: {},
-  SucceededChange: { note: Schema.String },
-  FailedChange: { reason: Schema.String }
+  ClickedSettings: {}
 })
 
-export class ChangeInstall extends Command.Service<ChangeInstall>()("gizmo/ChangeInstall", {
-  args: {
-    op: Schema.Literals(["autostart-on", "autostart-off", "open-logs", "delete-data"]),
-    confirm: Schema.String
-  },
-  success: HelpPageMessage,
-  mode: "switch",
-  invalidates: ({ op }) => (op === "delete-data" ? [EventsTag, AboutTag] : [AboutTag])
-}) {
-  static readonly layer = this.toLayer(({ op, confirm }) => {
-    const call =
-      op === "open-logs"
-        ? postJson("/api/logs/open").pipe(Effect.as("Opened the log folder."))
-        : op === "delete-data"
-        ? postJson("/api/data/delete", { confirm }).pipe(Effect.as("Everything Gizmo captured is deleted."))
-        : postJson("/api/autostart", { on: op === "autostart-on" }).pipe(
-          Effect.as(op === "autostart-on" ? "Gizmo will start when you sign in." : "Gizmo won't start at sign-in.")
-        )
-    return call.pipe(
-      Effect.match({
-        onSuccess: (note) => HelpPageMessage.SucceededChange({ note }),
-        onFailure: (e: ApiError) => HelpPageMessage.FailedChange({ reason: e.message })
-      })
-    )
-  })
-}
+export const HelpPageEvents = UiSchema.TaggedEnum({
+  RequestedSettings: {}
+})
 
 const STEPS: ReadonlyArray<readonly [string, string]> = [
   ["Leave it running.", "Gizmo lives in the tray. It notes the window in front, what you copy and, when it's on, the text on screen, then forgets the rest. Pause it any time with the switch at the top right."],
@@ -60,54 +30,41 @@ const PAGES: ReadonlyArray<readonly [string, string, string]> = [
   ["Ask", "Alt 4", "Questions about what you've done, answered from your captures with sources."],
   ["Context", "Alt 5", "The code index, the hooks, and what your agents received and whether it helped."],
   ["Graph", "Alt 6", "Pick a thread, ticket, file, document or person and see what it is related to, with the captures that prove it."],
-  ["Search", "Alt 7", "Full-text search over everything captured."]
+  ["Search", "Alt 7", "Full-text search over everything captured."],
+  ["Settings", "Alt 9", "The model and signing in to it, capture, privacy, hotkeys, appearance and accessibility."]
 ]
 
 const FAQ: ReadonlyArray<readonly [string, string]> = [
   ["Does anything leave my machine?", "Captures stay on this computer, in a local database. A model is called only when you click an action in Workbench or Ask, and only with what that action needs. The one thing shared is a branch's thread handover (your agent prompts, files touched, commits), pushed to the repo's own git remote when you push. Window titles, screen text, clipboard and browsing are never shared."],
-  ["What does it redact?", "Everything is redacted before it's stored: card numbers, US social security numbers, cloud keys, tokens and password-style key=value pairs, plus any patterns you add under [privacy] redact_patterns in config.toml. Password managers, private browsing windows and windows with 'password' in the title are never captured at all."],
+  ["What does it redact?", "Everything is redacted before it's stored: card numbers, US social security numbers, cloud keys, tokens and password-style key=value pairs, plus any patterns you add in Settings, under Privacy. Password managers, private browsing windows and windows with 'password' in the title are never captured at all."],
   ["How does the graph work?", "Gizmo reads window titles, on-screen text, what you copy, your commits and what your agents do, and picks out tickets, files, repos, documents, designs, conversations, meetings and people. It doesn't connect to Teams, Outlook, Figma or Jira; it only sees your screen. The Graph page shows one subject at a time and what it is related to (worked on, discussed in, part of a thread, changed by a commit and so on). Every line lists the captures behind it, and clicking one opens it in Search. Lines marked probable or name-based are inferred."],
   ["How do I stop it capturing for a while?", "Flip the switch at the top right to Paused, or use Pause in the tray menu. Nothing is recorded until you turn it back on."],
-  ["How long is my data kept?", "Unpinned captures older than the retention period (90 days unless you or your administrator changed it) are deleted every few hours. Pinned items stay. You can delete everything below."],
-  ["How do I turn off screen text (OCR)?", "Set ocr = false under [capture] in config.toml and restart Gizmo. OCR runs on-device with Windows OCR, in a short-lived process, and the screenshot is never stored."],
-  ["How do I stop sharing threads with my team?", "Set share = false under [team] in config.toml and restart Gizmo. Teammates' handovers stay readable. To take Gizmo out of a repo entirely, use Remove all hooks on Context."],
+  ["How long is my data kept?", "Unpinned captures older than the retention period (90 days unless you or your administrator changed it) are deleted every few hours. Pinned items stay. You can delete everything from Settings."],
+  ["How do I turn off screen text (OCR)?", "In Settings, under Capture, turn off Read the text on screen, save, and restart Gizmo. OCR runs on-device with Windows OCR, in a short-lived process, and the screenshot is never stored."],
+  ["How do I stop sharing threads with my team?", "In Settings, under Team, turn off sharing and save. Teammates' handovers stay readable. To take Gizmo out of a repo entirely, use Remove all hooks on Context."],
   ["My agent isn't getting context.", "Check Context: the Hooks line should say your agent is connected and the repo should be in the index. Gizmo must be running; if it isn't, hooks do nothing and your agent works as usual."],
-  ["The model says none.", "Gizmo didn't find model credentials. Set ANTHROPIC_API_KEY in your user environment (or configure Bedrock in config.toml) and restart Gizmo. Capture, search and hooks work without a model."],
+  ["The model says none.", "Gizmo has no model to call. In Settings, under Model, choose a provider: paste a Claude API key, or sign in with AWS for Bedrock. Test connection checks it. Capture, search and hooks work without a model."],
   ["Is it slowing my machine down?", "The background process uses about 20 MB and almost no CPU. The window uses more while it's open and gives it all back when you close it."],
-  ["Something's wrong. What do I send?", "Click Open log folder below and attach gizmo.log, along with the version shown here. The log holds errors and file paths, not what you captured."],
-  ["How do I uninstall?", "Remove all hooks on Context, turn off Start at sign-in below, optionally delete your data, quit from the tray, then delete gizmo.exe and the config and data folders listed below."]
+  ["Something's wrong. What do I send?", "Click Open log folder in Settings, under This install, and attach gizmo.log, along with the version shown there. The log holds errors and file paths, not what you captured."],
+  ["How do I uninstall?", "Remove all hooks on Context, turn off Start at sign-in in Settings, optionally delete your data there, quit from the tray, then delete gizmo.exe and the config and data folders Settings lists under This install."]
 ]
 
 const days = (n: number) => (n === 0 ? "kept until you delete it" : `kept ${n} days`)
 
 export const HelpPage = Html.component({
   name: "HelpPage",
-  model: Schema.Struct({
-    confirm: Schema.String,
-    note: Schema.NullOr(Schema.String),
-    error: Schema.NullOr(Schema.String)
-  }),
+  model: Schema.Struct({}),
   message: HelpPageMessage,
+  events: HelpPageEvents,
   queries: { about: { query: GetAbout, args: () => ({}) } }
 }).make({
-  init: () => ({ confirm: "", note: null, error: null }),
+  init: () => ({}),
   update: {
-    ClickedAutostart: ($, { on }) =>
-      $.evolve({ note: null, error: null }).run(ChangeInstall.make({ op: on ? "autostart-on" : "autostart-off", confirm: "" })),
-    ClickedOpenLogs: ($) => $.evolve({ note: null, error: null }).run(ChangeInstall.make({ op: "open-logs", confirm: "" })),
-    UpdatedConfirm: ($, { value }) => $.evolve({ confirm: value }),
-    SubmittedDelete: ($) =>
-      $.model.confirm.trim().toLowerCase() !== "delete"
-        ? $.model
-        : $.evolve({ note: null, error: null }).run(ChangeInstall.make({ op: "delete-data", confirm: $.model.confirm })),
-    SucceededChange: ($, { note }) => $.evolve({ note, error: null, confirm: "" }),
-    FailedChange: ($, { reason }) => $.evolve({ error: reason })
+    ClickedSettings: ($) => $.emit(HelpPageEvents.RequestedSettings())
   },
-  view: (h, model) => {
+  view: (h) => {
     const about = h.queries.about
-    const busy = h.isRunning(ChangeInstall)
     const a = AsyncResult.isSuccess(about) ? about.value : null
-    const armed = model.confirm.trim().toLowerCase() === "delete"
     return h.section.class("page help").children(
       h.header.class("page-head").children(
         h.h1("Help"),
@@ -115,7 +72,6 @@ export const HelpPage = Html.component({
           "Gizmo keeps a private record of your working day on this computer and hands the useful parts to you and your coding agents when you need them."
         )
       ),
-
       h.section.class("block").children(
         h.div.class("block-head").children(h.h2("Getting started")),
         h.ol.class("steps").children(
@@ -169,46 +125,17 @@ export const HelpPage = Html.component({
       ),
 
       h.section.class("block").children(
-        h.div.class("block-head").children(
-          h.h2("This install"),
-          a !== null && h.span.class("mono muted").children(`Gizmo ${a.info.version}${a.info.commit ? ` · ${a.info.commit}` : ""}${a.info.demo ? " · demo" : ""}`)
-        ),
-        a !== null && h.div.children(
-          h.div.class("toolbar").children(
-            Button(h, { onPress: HelpPageMessage.ClickedAutostart({ on: !a.autostart }), props: { disabled: busy } })
-              .class("btn")
-              .children(a.autostart ? "Don't start at sign-in" : "Start at sign-in"),
-            Button(h, { onPress: HelpPageMessage.ClickedOpenLogs(), props: { disabled: busy } })
-              .class("btn")
-              .children("Open log folder")
-          ),
-          h.p.class("small muted").children(a.autostart ? "Gizmo starts when you sign in to Windows." : "Gizmo doesn't start on its own; run gizmo.exe to start it."),
-          h.table.class("events compact paths").children(
-            h.tbody.children(
-              ([["Settings", a.info.config_file], ["Data", a.info.db_file], ["Logs", a.info.log_dir]] as const).map(([k, v]) =>
-                h.tr.key(k).children(h.td.class("muted").children(k), h.td.class("mono").children(v))
-              )
-            )
-          )
+        h.div.class("block-head").children(h.h2("Settings")),
+        h.p.children(
+          "Choose the model, what's captured and for how long, hotkeys, and how this window looks in ",
+          h.button.class("link").attr("type", "button").on("click", HelpPageMessage.ClickedSettings()).children("Settings"),
+          " (",
+          h.kbd("Ctrl"),
+          "+",
+          h.kbd(","),
+          "). That's also where you'll find this install's details, the log folder, and Delete my data."
         )
-      ),
-
-      h.section.class("block").children(
-        h.div.class("block-head").children(h.h2("Delete my data")),
-        h.p.class("small muted").children(
-          "Deletes every capture, the graph, threads and agent logs from this computer. It can't be undone. Your settings, hooks and code index stay. Handovers already pushed to a repo stay in that repo."
-        ),
-        h.form.class("ask").on("submit", HelpPageMessage.SubmittedDelete()).children(
-          h.input
-            .attrs({ type: "text", "aria-label": "Type delete to confirm", placeholder: "Type delete to confirm", autocomplete: "off" })
-            .value(model.confirm)
-            .on("input", ({ value }) => HelpPageMessage.UpdatedConfirm({ value })),
-          Button(h, { props: { type: "submit", disabled: !armed || busy } }).class("btn").children("Delete everything")
-        )
-      ),
-
-      model.note !== null && h.p.class("small").attr("role", "status").children(model.note),
-      model.error !== null && ErrorNote(h, model.error)
+      )
     )
   }
-}).pipe(Component.provide([GetAbout.layer, ChangeInstall.layer]))
+}).pipe(Component.provide([GetAbout.layer]))

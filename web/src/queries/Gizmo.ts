@@ -11,6 +11,9 @@ import {
   RelatedResponse,
   Resume,
   SearchResults,
+  Settings,
+  SettingsTag,
+  SsoAccount,
   Status,
   SubjectArgs,
   ThreadSummary,
@@ -145,4 +148,25 @@ export class GetAbout extends Query.Service<GetAbout>()("gizmo/GetAbout", {
   tags: [AboutTag]
 }) {
   static readonly layer = this.toLayer(() => getJson<About>("/api/about"))
+}
+
+export class GetSettings extends Query.Service<GetSettings>()("gizmo/GetSettings", {
+  success: Settings,
+  error: ApiError,
+  staleTime: "30 seconds",
+  tags: [SettingsTag]
+}) {
+  static readonly layer = this.toLayer(() => getJson<Settings>("/api/settings"))
+}
+
+// The accounts and roles a signed-in AWS user can pick. `session` changes with each sign-in.
+export class GetSsoAccounts extends Query.Service<GetSsoAccounts>()("gizmo/GetSsoAccounts", {
+  args: { session: Schema.String },
+  success: Schema.Struct({ accounts: Schema.Array(SsoAccount) }),
+  error: ApiError,
+  staleTime: "5 minutes"
+}) {
+  static readonly layer = this.toLayer(() =>
+    getJson<{ accounts: ReadonlyArray<SsoAccount> }>("/api/llm/sso/accounts")
+  )
 }

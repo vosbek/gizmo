@@ -105,6 +105,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/llm/sso/status", get(sso_status))
         .route("/api/llm/sso/accounts", get(sso_accounts))
         .route("/api/llm/sso/cancel", post(sso_cancel))
+        .route("/api/llm/sso/open", post(sso_open))
         .route("/api/llm/sso/signout", post(sso_signout))
         .route("/api/restart", post(restart))
         .layer(middleware::from_fn_with_state(
@@ -931,12 +932,20 @@ async fn switch_model(s: &AppState, cfg: &crate::config::LlmConfig) -> Option<St
 fn use_sso_profile(new: &mut Config, cur: &Config) -> bool {
     let has_url = |c: &Config| !c.llm.bedrock.sso_start_url.trim().is_empty();
     let on = new.llm.provider == "bedrock" && has_url(new);
+    let cleared = !has_url(new) && has_url(cur);
     let b = &mut new.llm.bedrock;
     if on && b.aws_profile != crate::sso::NAME {
         b.previous_aws_profile = std::mem::replace(&mut b.aws_profile, crate::sso::NAME.into());
-    } else if !has_url(new) && has_url(cur) && new.llm.bedrock.aws_profile == crate::sso::NAME {
-        let b = &mut new.llm.bedrock;
-        b.aws_profile = std::mem::take(&mut b.previous_aws_profile);
+    } else if cleared {
+        if b.aws_profile == crate::sso::NAME {
+            b.aws_profile = std::mem::take(&mut b.previous_aws_profile);
+        }
+        // Nothing to give back once the URL is gone.
+        b.previous_aws_profile.clear();
+    }
+    // Gizmo's own profile is never the one to go back to.
+    if b.previous_aws_profile == crate::sso::NAME {
+        b.previous_aws_profile.clear();
     }
     on
 }
@@ -1123,6 +1132,20 @@ async fn sso_accounts(State(s): State<AppState>) -> ApiResult {
     }
 }
 
+/// Opens the waiting sign-in's approval page in the default browser again. Only that page: the
+/// URL comes from AWS's answer, never from the request.
+async fn sso_open(State(s): State<AppState>) -> ApiResult {
+    let status = crate::sso::status(&s.sso).await;
+    let url = match (status.state, status.verify_url) {
+        ("pending", Some(url)) => url,
+        _ => return Err((StatusCode::CONFLICT, "No sign-in is waiting.".into())),
+    };
+    let opened = tokio::task::spawn_blocking(move || webbrowser::open(&url).is_ok())
+        .await
+        .unwrap_or(false);
+    Ok(Json(json!({ "opened": opened })))
+}
+
 async fn sso_cancel(State(s): State<AppState>) -> ApiResult {
     crate::sso::cancel(&s.sso);
     Ok(Json(json!(crate::sso::status(&s.sso).await)))
@@ -1131,6 +1154,12 @@ async fn sso_cancel(State(s): State<AppState>) -> ApiResult {
 /// Forgets the AWS sign-in: deletes the cached token and stops a sign-in that is waiting.
 async fn sso_signout(State(s): State<AppState>) -> ApiResult {
     crate::sso::sign_out(&s.sso).await.map_err(err)?;
+    // A Bedrock client holds the role credentials it fetched; a new one starts without them.
+    let _one = SAVING.lock().await;
+    let cfg = current(&s);
+    if cfg.llm.provider == "bedrock" {
+        switch_model(&s, &cfg.llm).await;
+    }
     Ok(Json(json!(crate::sso::status(&s.sso).await)))
 }
 
@@ -1375,6 +1404,9 @@ mod tests {
         assert_eq!(r.status(), StatusCode::BAD_REQUEST);
         let Json(status) = sso_cancel(State(s.clone())).await.unwrap();
         assert_eq!(status["state"], "signed_out");
+        // Nothing waiting: nothing to open (and nothing from the request is ever opened).
+        let (code, _) = sso_open(State(s.clone())).await.unwrap_err();
+        assert_eq!(code, StatusCode::CONFLICT);
 
         // A saved start URL without a region names the region field.
         s.config.lock().unwrap().llm.bedrock.sso_start_url =
@@ -1398,6 +1430,70 @@ mod tests {
         let Json(status) = sso_signout(State(s.clone())).await.unwrap();
         assert_eq!(status, json!({ "state": "signed_out", "renews": false }));
         assert!(!cache.exists());
+    }
+
+    #[test]
+    fn the_gizmo_profile_is_never_remembered_and_clearing_the_url_forgets_the_old_one() {
+        let url = "https://example.awsapps.com/start";
+        let mut cur = Config::default();
+        cur.llm.provider = "bedrock".into();
+        cur.llm.bedrock.sso_start_url = url.into();
+        cur.llm.bedrock.aws_profile = "gizmo".into();
+        // A file that already says "gizmo" as the earlier profile: dropped on the next save.
+        cur.llm.bedrock.previous_aws_profile = "gizmo".into();
+        let mut new = cur.clone();
+        assert!(use_sso_profile(&mut new, &cur));
+        assert_eq!(new.llm.bedrock.aws_profile, "gizmo");
+        assert_eq!(new.llm.bedrock.previous_aws_profile, "");
+
+        // The URL cleared while another profile is in use: that profile stays, and the
+        // remembered one is forgotten.
+        let mut cur = Config::default();
+        cur.llm.provider = "none".into();
+        cur.llm.bedrock.sso_start_url = url.into();
+        cur.llm.bedrock.aws_profile = "mine".into();
+        cur.llm.bedrock.previous_aws_profile = "work".into();
+        let mut new = cur.clone();
+        new.llm.bedrock.sso_start_url = String::new();
+        assert!(!use_sso_profile(&mut new, &cur));
+        assert_eq!(new.llm.bedrock.aws_profile, "mine");
+        assert_eq!(new.llm.bedrock.previous_aws_profile, "");
+
+        // The URL cleared while Gizmo's profile is in use: the earlier one comes back.
+        let mut cur = Config::default();
+        cur.llm.provider = "bedrock".into();
+        cur.llm.bedrock.sso_start_url = url.into();
+        cur.llm.bedrock.aws_profile = "gizmo".into();
+        cur.llm.bedrock.previous_aws_profile = "work".into();
+        let mut new = cur.clone();
+        new.llm.bedrock.sso_start_url = "  ".into();
+        assert!(!use_sso_profile(&mut new, &cur));
+        assert_eq!(new.llm.bedrock.aws_profile, "work");
+        assert_eq!(new.llm.bedrock.previous_aws_profile, "");
+    }
+
+    #[tokio::test]
+    async fn signing_out_rebuilds_the_bedrock_model() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut c = Config::default();
+        c.llm.provider = "bedrock".into();
+        c.llm.bedrock.region = "us-east-1".into();
+        c.llm.bedrock.chat_model = "anthropic.test-model".into();
+        let s = state_in(tmp.path(), Policy::default(), c.clone(), c);
+        assert_eq!(s.assistant.llm().name(), "none");
+        let home = tmp.path().to_str().unwrap().to_string();
+        let env = aws_types::os_shim_internal::Env::from_slice(&[
+            ("HOME", &home),
+            ("USERPROFILE", &home),
+        ]);
+        let hook: crate::llm::LoaderHook = Arc::new(move |loader| loader.env(env.clone()));
+        let Json(status) = crate::llm::TEST_LOADER
+            .scope(hook, sso_signout(State(s.clone())))
+            .await
+            .unwrap();
+        assert_eq!(status["state"], "signed_out");
+        // A fresh client took the old one's place (it had no cached role credentials).
+        assert!(s.assistant.llm().name().starts_with("bedrock:"));
     }
 
     #[tokio::test]
