@@ -36,7 +36,7 @@ Windows 10 or 11 with the WebView2 runtime (part of Windows 11 and of Edge).
    Claude Code, Codex and Copilot, whichever you have, get context hooks in your user settings,
    and every repo Gizmo knows, now or later, gets commit and push hooks (team threads).
    **Remove all hooks** (`gizmo.exe hook remove-all`) takes out only Gizmo's entries.
-   Optionally also `claude mcp add gizmo -- "C:\path	o\gizmo.exe" mcp` for the on-demand tools
+   Optionally also `claude mcp add gizmo -- "C:\path\to\gizmo.exe" mcp` for the on-demand tools
    (`gizmo_related` and the rest).
 6. **One repo only:** `gizmo.exe hook install` in it. The `--project` variants of `install-claude`,
    `install-codex` and `install-copilot` write repo-level agent files you can commit.
