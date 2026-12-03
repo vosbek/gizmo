@@ -401,3 +401,10 @@ gizmo-transit .keys span { display: flex; align-items: center; gap: 6px; }
   gizmo-transit .st, gizmo-transit .leg, gizmo-transit .lbl, gizmo-transit .term { transition: none; }
   gizmo-transit .fadein { animation: none; }
 }
+
+/* ---- Settings: model usage and cost */
+.usage { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
+.usage h3 { margin: 0 0 8px; }
+.usage-table th { text-align: left; }
+.usage-table th[scope="row"] { font-weight: 500; }
+.usage-table .num { text-align: right; font-variant-numeric: tabular-nums; }

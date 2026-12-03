@@ -167,6 +167,8 @@ its context pack. MCP tools are optional; see [Do I need to set up MCP?](#do-i-n
 Workbench actions, Ask and **Brief me** use a model. Open **Settings** (the gear, or `Ctrl+,`) →
 **Model**: paste a Claude API key (kept in Windows Credential Manager), or sign in with AWS SSO for
 Amazon Bedrock. Capture, the timeline, graph, search and agent context all work without one.
+**Usage and cost**, under the same section, shows calls, tokens and the estimated spend for today,
+the last 7 and 30 days, and all time.
 
 **Upgrade:** quit from the tray, replace `gizmo.exe`, start it again. Your data and settings stay.
 **Uninstall:** `gizmo hook remove all`, turn off *Start at sign-in* in Settings (and *Delete my

@@ -245,6 +245,12 @@ fn main() -> Result<()> {
         }
     };
     tracing::info!("model: {}", llm.name());
+    // Every call is recorded with its tokens and estimated cost (Settings → Model → Usage).
+    let llm = llm::usage::Metered::wrap(
+        llm,
+        store.clone(),
+        llm::usage::Pricing::from_config(&cfg.llm),
+    );
 
     let assistant = Arc::new(assist::Assistant::new(
         store.clone(),

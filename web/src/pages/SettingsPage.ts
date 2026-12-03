@@ -21,7 +21,7 @@ import { ALWAYS_SHOWN, TABS } from "#domain/Tabs"
 import { ErrorNote } from "#components/Views"
 import { ArtSlot } from "../art/Art.ts"
 import { GetAbout, GetSettings, GetSsoAccounts, GetStatus } from "#queries/Gizmo"
-import { Command, Component, Subscription, UiSchema, type View } from "@effect/ui"
+import { Command, Component, Query, Subscription, UiSchema, type View } from "@effect/ui"
 import { Button } from "@effect/ui-kit"
 import { Html } from "@effect/ui/html"
 import { Cause, Effect, Redacted, Schema, Stream } from "effect"
@@ -93,6 +93,34 @@ export const SettingsPageEvents = UiSchema.TaggedEnum({
 })
 
 // ------------------------------------------------------------------ commands
+
+// Model calls, tokens and estimated cost (GET /api/llm/usage, src/llm/usage.rs).
+const UsagePeriod = Schema.Struct({
+  label: Schema.String,
+  calls: Schema.Number,
+  input: Schema.Number,
+  output: Schema.Number,
+  cost: Schema.Number,
+  unpriced: Schema.Number
+})
+const LlmUsage = Schema.Struct({
+  periods: Schema.Array(UsagePeriod),
+  models: Schema.Array(Schema.Tuple([Schema.String, Schema.Number, Schema.Number, Schema.Boolean]))
+})
+type LlmUsage = typeof LlmUsage.Type
+
+export class GetLlmUsage extends Query.Service<GetLlmUsage>()("gizmo/GetLlmUsage", {
+  success: LlmUsage,
+  error: ApiError,
+  staleTime: "10 seconds",
+  refetchInterval: "60 seconds",
+  tags: [ModelTag]
+}) {
+  static readonly layer = this.toLayer(() => getJson<LlmUsage>("/api/llm/usage"))
+}
+
+const dollars = (n: number): string => (n === 0 ? "$0.00" : n < 0.01 ? "under $0.01" : `$${n.toFixed(2)}`)
+const count = (n: number): string => n.toLocaleString("en-US")
 
 export class SaveSettings extends Command.Service<SaveSettings>()("gizmo/SaveSettings", {
   args: { config: Schema.Unknown },
@@ -430,6 +458,7 @@ export const SettingsPage = Html.component({
     settings: { query: GetSettings, args: () => ({}) },
     about: { query: GetAbout, args: () => ({}) },
     status: { query: GetStatus, args: () => ({}) },
+    usage: { query: GetLlmUsage, args: ({ props }) => (props.active ? {} : undefined) },
     accounts: {
       query: GetSsoAccounts,
       args: ({ model }) =>
@@ -892,8 +921,58 @@ export const SettingsPage = Html.component({
           : `${model.test.model} didn't answer: ${model.test.error ?? "unknown error"}`
       ),
       model.testError !== null && ErrorNote(h, model.testError),
-      model.saved?.model_error != null && ErrorNote(h, `The model can't start: ${model.saved.model_error}`)
+      model.saved?.model_error != null && ErrorNote(h, `The model can't start: ${model.saved.model_error}`),
+      Usage()
     )
+
+    // ---- Model usage and cost
+    function Usage() {
+      const usage = h.queries.usage
+      if (!AsyncResult.isSuccess(usage)) {
+        return AsyncResult.isFailure(usage) ? ErrorNote(h, "Couldn't read model usage.") : null
+      }
+      const { periods, models } = usage.value
+      const all = periods[periods.length - 1]
+      const plural = (n: number, one: string, many: string) => (n === 1 ? one : many)
+      return h.div.key("usage").class("usage").children(
+        h.h3("Usage and cost"),
+        all === undefined || all.calls === 0
+          ? h.p.class("small muted").children("No model calls yet. Gizmo calls the model only when you click an action.")
+          : h.table.class("events compact usage-table").children(
+            h.thead.children(
+              h.tr.children(
+                h.th.attr("scope", "col").children("Period"),
+                h.th.attr("scope", "col").class("num").children("Calls"),
+                h.th.attr("scope", "col").class("num").children("Tokens in"),
+                h.th.attr("scope", "col").class("num").children("Tokens out"),
+                h.th.attr("scope", "col").class("num").children("Estimated cost")
+              )
+            ),
+            h.tbody.children(
+              periods.map((p) =>
+                h.tr.key(p.label).children(
+                  h.th.attr("scope", "row").children(p.label),
+                  h.td.class("num mono").children(count(p.calls)),
+                  h.td.class("num mono").children(count(p.input)),
+                  h.td.class("num mono").children(count(p.output)),
+                  h.td.class("num mono").children(dollars(p.cost) + (p.unpriced > 0 ? " *" : ""))
+                )
+              )
+            )
+          ),
+        models.length > 0 && h.p.class("small muted").children(
+          "Last 30 days by model: " +
+            models.map(([m, calls, cost, priced]) => `${m} (${count(calls)} ${plural(calls, "call", "calls")}, ${priced ? dollars(cost) : "no price"})`).join("; ") +
+            "."
+        ),
+        h.p.class("small muted").children(
+          "Estimated at Claude API list prices from the tokens each call reported; your bill can differ (Bedrock rates, discounts, tax). Models on this computer cost nothing."
+        ),
+        all !== undefined && all.unpriced > 0 && h.p.class("small").children(
+          `* ${count(all.unpriced)} ${plural(all.unpriced, "call", "calls")} used a model Gizmo has no price for, such as a Bedrock inference profile ARN, and ${plural(all.unpriced, "isn't", "aren't")} in the cost. Set price_input_per_mtok and price_output_per_mtok under [llm] in config.toml to count them.`
+        )
+      )
+    }
 
     // ---- Capture, privacy, hotkeys, code, team
     const maxDays = s.policy.max_retention_days
@@ -1093,6 +1172,7 @@ export const SettingsPage = Html.component({
     GetSettings.layer,
     GetAbout.layer,
     GetStatus.layer,
+    GetLlmUsage.layer,
     GetSsoAccounts.layer,
     SaveSettings.layer,
     SaveKey.layer,

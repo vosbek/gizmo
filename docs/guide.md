@@ -44,6 +44,11 @@ keys the page doesn't show.
 - Fields marked **Applies after restart** (port, hotkeys, capture, privacy, code) take effect when
   Gizmo restarts; a **Restart Gizmo** button appears once one is saved.
 - Fields the admin policy sets are locked and say **Set by your administrator**.
+- **Model → Usage and cost**: model calls, tokens in and out, and an estimated cost for today, the
+  last 7 days, the last 30 days and all time, plus the last 30 days by model. Gizmo records the tokens
+  each call reports and prices them at Claude API list prices; local and embedded models cost
+  nothing. A model with no known price (a Bedrock application inference profile ARN) is counted but
+  marked `*` until you set `price_input_per_mtok` / `price_output_per_mtok` under `[llm]`.
 - **Appearance and accessibility**: text size 90–150 %, reduce motion (follow Windows, on, off),
   stronger contrast, density, underline links, and which pages show in the rail (Settings and
   Help always show). The theme is always light.
@@ -206,6 +211,8 @@ pre-seeded or scripted. Comments and unknown keys survive a save from Settings. 
 ```toml
 [llm]
 provider = "bedrock"               # anthropic | bedrock | local | embedded | none
+price_input_per_mtok = 0.0         # optional: $ per million tokens for Usage and cost, when the
+price_output_per_mtok = 0.0        # model has no list price (e.g. an inference profile ARN)
 
 [llm.anthropic]
 model = "claude-sonnet-5-5"        # the key lives in Credential Manager or ANTHROPIC_API_KEY

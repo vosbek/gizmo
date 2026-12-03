@@ -79,6 +79,14 @@ impl Llm for Bedrock {
     }
 
     async fn chat(&self, system: &str, user: &str) -> Result<String> {
+        Ok(self.chat_usage(system, user).await?.0)
+    }
+
+    async fn chat_usage(
+        &self,
+        system: &str,
+        user: &str,
+    ) -> Result<(String, Option<super::usage::Usage>)> {
         if self.chat_model.is_empty() {
             anyhow::bail!(crate::config::NO_INFERENCE_PROFILE);
         }
@@ -126,7 +134,14 @@ impl Llm for Bedrock {
                     .join("")
             })
             .unwrap_or_default();
-        Ok(text)
+        let usage = resp.usage().map(|u| super::usage::Usage {
+            model: self.chat_model.clone(),
+            input: i64::from(u.input_tokens()),
+            output: i64::from(u.output_tokens()),
+            cache_write: i64::from(u.cache_write_input_tokens().unwrap_or(0)),
+            cache_read: i64::from(u.cache_read_input_tokens().unwrap_or(0)),
+        });
+        Ok((text, usage))
     }
 
     /// Titan Text Embeddings V2 request shape (works through an AIP ARN too).

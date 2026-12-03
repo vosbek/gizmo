@@ -103,6 +103,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/settings", get(get_settings).put(put_settings))
         .route("/api/llm/key", put(put_key))
         .route("/api/llm/test", post(test_model))
+        .route("/api/llm/usage", get(llm_usage))
         .route("/api/llm/sso/start", post(sso_start))
         .route("/api/llm/sso/status", get(sso_status))
         .route("/api/llm/sso/accounts", get(sso_accounts))
@@ -957,7 +958,12 @@ async fn switch_model(s: &AppState, cfg: &crate::config::LlmConfig) -> Option<St
     match crate::llm::build(cfg).await {
         Ok(l) => {
             tracing::info!("model: {}", l.name());
-            s.assistant.set_llm(l);
+            let pricing = crate::llm::usage::Pricing::from_config(cfg);
+            s.assistant.set_llm(crate::llm::usage::Metered::wrap(
+                l,
+                s.store.clone(),
+                pricing,
+            ));
             None
         }
         Err(e) => {
@@ -1094,6 +1100,18 @@ async fn put_key(State(s): State<AppState>, Json(r): Json<KeyReq>) -> Response {
         Ok(k) => Json(k).into_response(),
         Err(e) => err(e.into()).into_response(),
     }
+}
+
+/// Model calls, tokens and estimated cost: today, the last 7 and 30 days, all time.
+async fn llm_usage(State(s): State<AppState>) -> ApiResult {
+    let store = s.store.clone();
+    let sum = tokio::task::spawn_blocking(move || {
+        crate::llm::usage::summary(&store, crate::store::now_ms())
+    })
+    .await
+    .map_err(|e| err(e.into()))?
+    .map_err(err)?;
+    Ok(Json(json!(sum)))
 }
 
 /// "Test connection": one tiny call to the current model, only when the user clicks.

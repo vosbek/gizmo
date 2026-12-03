@@ -43,6 +43,14 @@ impl Llm for Local {
     }
 
     async fn chat(&self, system: &str, user: &str) -> Result<String> {
+        Ok(self.chat_usage(system, user).await?.0)
+    }
+
+    async fn chat_usage(
+        &self,
+        system: &str,
+        user: &str,
+    ) -> Result<(String, Option<super::usage::Usage>)> {
         let body = json!({
             "model": self.model,
             "messages": [
@@ -63,10 +71,17 @@ impl Llm for Local {
             .error_for_status()?
             .json()
             .await?;
-        Ok(v["choices"][0]["message"]["content"]
+        let text = v["choices"][0]["message"]["content"]
             .as_str()
             .unwrap_or_default()
-            .to_string())
+            .to_string();
+        let usage = v.get("usage").map(|u| super::usage::Usage {
+            model: format!("local:{}", self.model),
+            input: u["prompt_tokens"].as_i64().unwrap_or(0),
+            output: u["completion_tokens"].as_i64().unwrap_or(0),
+            ..Default::default()
+        });
+        Ok((text, usage))
     }
 
     async fn embed(&self, text: &str) -> Result<Option<Vec<f32>>> {
