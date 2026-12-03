@@ -7,12 +7,12 @@ import {
   GizmoEvent,
   EventsTag,
   FocusStats,
-  GraphData,
   Handover,
-  NodeContext,
+  RelatedResponse,
   Resume,
   SearchResults,
   Status,
+  SubjectArgs,
   ThreadSummary,
   Timeline,
   getJson
@@ -61,26 +61,26 @@ export class GetResume extends Query.Service<GetResume>()("gizmo/GetResume", {
   static readonly layer = this.toLayer(() => getJson<Resume | null>("/api/resume"))
 }
 
-export class GetGraph extends Query.Service<GetGraph>()("gizmo/GetGraph", {
-  args: { hours: Schema.Number },
-  success: GraphData,
+export class GetRelated extends Query.Service<GetRelated>()("gizmo/GetRelated", {
+  args: SubjectArgs.fields,
+  success: RelatedResponse,
   error: ApiError,
   staleTime: "30 seconds",
   tags: [EventsTag]
 }) {
-  static readonly layer = this.toLayer(({ hours }) =>
-    getJson<GraphData>(`/api/graph?hours=${hours}&limit=90`)
+  static readonly layer = this.toLayer(({ commit, name, node, thread }) =>
+    getJson<RelatedResponse>(
+      `/api/related?${
+        node !== null
+          ? `node=${node}`
+          : thread !== null
+          ? `thread=${thread}`
+          : commit !== null
+          ? `commit=${encodeURIComponent(commit)}`
+          : `name=${encodeURIComponent(name ?? "")}`
+      }&limit=25`
+    )
   )
-}
-
-export class GetNodeContext extends Query.Service<GetNodeContext>()("gizmo/GetNodeContext", {
-  args: { id: Schema.Number },
-  success: NodeContext,
-  error: ApiError,
-  staleTime: "30 seconds",
-  tags: [EventsTag]
-}) {
-  static readonly layer = this.toLayer(({ id }) => getJson<NodeContext>(`/api/node/${id}`))
 }
 
 export class SearchCaptures extends Query.Service<SearchCaptures>()("gizmo/SearchCaptures", {

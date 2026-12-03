@@ -20,6 +20,7 @@ const Change = Schema.Struct({
 
 export const ThreadsPageMessage = UiSchema.TaggedEnum({
   ClickedTimeline: { id: Schema.Number },
+  ClickedRelations: { id: Schema.Number },
   ClickedRename: { id: Schema.Number, name: Schema.String },
   UpdatedRenameDraft: { value: Schema.String },
   SubmittedRename: {},
@@ -46,7 +47,8 @@ export const ThreadsPageMessage = UiSchema.TaggedEnum({
 })
 
 export const ThreadsPageEvents = UiSchema.TaggedEnum({
-  RequestedWorkbench: { text: Schema.String }
+  RequestedWorkbench: { text: Schema.String },
+  RequestedGraph: { thread: Schema.Number }
 })
 
 export class UpdateThread extends Command.Service<UpdateThread>()("gizmo/UpdateThread", {
@@ -119,6 +121,7 @@ const ThreadRow = <M>(
   others: ReadonlyArray<ThreadSummary>,
   on: {
     readonly timeline: M
+    readonly relations: M
     readonly rename: M
     readonly workstream: M
     readonly status: (s: typeof Status.Type) => M
@@ -139,6 +142,7 @@ const ThreadRow = <M>(
     h.div.class("thread-actions").children(
       h.button.class("link").attr("type", "button").attr("aria-expanded", open ? "true" : "false").on("click", on.timeline)
         .children(open ? "Hide timeline" : "Timeline"),
+      h.button.class("link").attr("type", "button").on("click", on.relations).children("Relations"),
       h.button.class("link").attr("type", "button").on("click", on.workstream).children(
         t.workstream === "" ? "Add to workstream" : "Move workstream"
       ),
@@ -216,6 +220,7 @@ export const ThreadsPage = Html.component({
   }),
   update: {
     ClickedTimeline: ($, { id }) => $.evolve({ open: $.model.open === id ? null : id }),
+    ClickedRelations: ($, { id }) => $.emit(ThreadsPageEvents.RequestedGraph({ thread: id })),
     ClickedRename: ($, { id, name }) => $.evolve({ renaming: id, draft: name, tagging: null }),
     UpdatedRenameDraft: ($, { value }) => $.evolve({ draft: value }),
     SubmittedRename: ($) => {
@@ -318,6 +323,7 @@ export const ThreadsPage = Html.component({
             all.filter((o) => o.id !== t.id),
             {
               timeline: ThreadsPageMessage.ClickedTimeline({ id: t.id }),
+              relations: ThreadsPageMessage.ClickedRelations({ id: t.id }),
               rename: ThreadsPageMessage.ClickedRename({ id: t.id, name: t.name }),
               workstream: ThreadsPageMessage.ClickedWorkstream({ id: t.id, workstream: t.workstream }),
               status: (status) => ThreadsPageMessage.ClickedStatus({ id: t.id, status }),

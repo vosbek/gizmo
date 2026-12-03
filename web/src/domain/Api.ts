@@ -24,20 +24,6 @@ export const GraphNode = Schema.Struct({
 })
 export type GraphNode = typeof GraphNode.Type
 
-export const GraphEdge = Schema.Struct({
-  src: Schema.Number,
-  dst: Schema.Number,
-  rel: Schema.String,
-  weight: Schema.Number
-})
-export type GraphEdge = typeof GraphEdge.Type
-
-export const GraphData = Schema.Struct({
-  nodes: Schema.Array(GraphNode),
-  edges: Schema.Array(GraphEdge)
-})
-export type GraphData = typeof GraphData.Type
-
 export const AppTime = Schema.Struct({ app: Schema.String, minutes: Schema.Number })
 export type AppTime = typeof AppTime.Type
 
@@ -115,11 +101,44 @@ export const SearchResults = Schema.Struct({
 })
 export type SearchResults = typeof SearchResults.Type
 
-export const NodeContext = Schema.Struct({
-  neighbors: Schema.Array(GraphNode),
-  events: Schema.Array(GizmoEvent)
+// One end of a relation (GET /api/related). `id` is a node id, or the thread id for kind
+// "thread"; captures, commits, packs, sessions and apps are named by `key` alone.
+export const NodeRef = Schema.Struct({
+  kind: Schema.String,
+  key: Schema.String,
+  label: Schema.String,
+  id: Schema.NullOr(Schema.Number)
 })
-export type NodeContext = typeof NodeContext.Type
+export type NodeRef = typeof NodeRef.Type
+
+export const Related = Schema.Struct({
+  rel: Schema.String,
+  heading: Schema.String,
+  outgoing: Schema.Boolean,
+  node: NodeRef,
+  count: Schema.Number,
+  last: Schema.Number,
+  evidence: Schema.Array(Schema.String),
+  derived: Schema.Boolean,
+  minutes: Schema.optionalKey(Schema.Number)
+})
+export type Related = typeof Related.Type
+
+export const RelatedResponse = Schema.Struct({
+  subject: NodeRef,
+  alternatives: Schema.Array(NodeRef),
+  related: Schema.Array(Related)
+})
+export type RelatedResponse = typeof RelatedResponse.Type
+
+// Which subject to ask about: exactly one field is set.
+export const SubjectArgs = Schema.Struct({
+  node: Schema.NullOr(Schema.Number),
+  thread: Schema.NullOr(Schema.Number),
+  commit: Schema.NullOr(Schema.String),
+  name: Schema.NullOr(Schema.String)
+})
+export type SubjectArgs = typeof SubjectArgs.Type
 
 export const ActionName = Schema.Literals([
   "explain",

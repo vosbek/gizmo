@@ -333,7 +333,13 @@ pub struct Paths {
     pub db_file: PathBuf,
 }
 
+/// Where config and data live. `GIZMO_HOME=<folder>` puts both in one folder (config.toml,
+/// data\gizmo.db, data\logs), for a portable install or a second copy for testing;
+/// otherwise the per-user folders (%APPDATA%\gizmo and %LOCALAPPDATA%\gizmo on Windows).
 pub fn paths() -> Result<Paths> {
+    if let Some(home) = std::env::var_os("GIZMO_HOME").filter(|h| !h.is_empty()) {
+        return paths_in(Path::new(&home));
+    }
     let dirs = ProjectDirs::from("", "", "gizmo").context("no home directory")?;
     migrate_from_cairn(&dirs);
     std::fs::create_dir_all(dirs.config_dir())?;
@@ -341,6 +347,15 @@ pub fn paths() -> Result<Paths> {
     Ok(Paths {
         config_file: dirs.config_dir().join("config.toml"),
         db_file: dirs.data_local_dir().join("gizmo.db"),
+    })
+}
+
+fn paths_in(home: &Path) -> Result<Paths> {
+    let data = home.join("data");
+    std::fs::create_dir_all(&data).with_context(|| format!("creating {}", data.display()))?;
+    Ok(Paths {
+        config_file: home.join("config.toml"),
+        db_file: data.join("gizmo.db"),
     })
 }
 
@@ -409,6 +424,28 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gizmo_home_keeps_config_and_data_in_one_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("g");
+        let p = paths_in(&home).unwrap();
+        assert_eq!(p.config_file, home.join("config.toml"));
+        assert_eq!(p.db_file, home.join("data").join("gizmo.db"));
+        assert!(home.join("data").is_dir());
+        // A config that names only a port is a whole config.
+        std::fs::write(
+            &p.config_file,
+            "port = 7911
+",
+        )
+        .unwrap();
+        let c = Config::load_or_create(&p.config_file).unwrap();
+        assert_eq!(
+            (c.port, c.capture.clipboard),
+            (7911, Config::default().capture.clipboard)
+        );
+    }
 
     #[test]
     fn policy_wins_over_user_config() {

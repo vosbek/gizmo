@@ -173,25 +173,33 @@ input[type="text"]:focus, input[type="search"]:focus, textarea:focus { outline: 
 .events tr.kind-ai .title { color: var(--blue-ink); }
 .events tr.kind-commit .title { font-family: var(--mono); font-size: 12.5px; }
 
-/* ---------- graph ---------- */
-.legend { display: flex; flex-wrap: wrap; gap: 16px; list-style: none; padding: 0; margin: 0 0 10px; font-size: 12.5px; color: var(--ink-2); }
-.dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; }
-.dot-fill { background: var(--dot); }
-.dot-ring { background: #fff; box-shadow: inset 0 0 0 2.5px var(--dot); }
-.graph { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 20px; align-items: start; }
-.graph-canvas { border: 1px solid var(--line); border-radius: var(--r); display: block; cursor: pointer; touch-action: none; }
-.graph-canvas.dragging { cursor: grabbing; }
-.graph-side { border-left: 1px solid var(--line); padding-left: 18px; font-size: 13px; max-height: 620px; overflow: auto; }
+/* ---------- graph: list inspector ---------- */
+.rel-find { margin-bottom: 4px; }
+.rel-find .search-input { width: 100%; }
+.rel-trail { margin: 8px 0 0; }
+.inspector { margin-top: 18px; }
+.inspector.waiting { opacity: .6; }
+.rel-subject .btn { margin-top: 6px; }
+.rel-group { margin-bottom: 10px; }
+.rel-heading { font: 600 12px/1.3 var(--sans); letter-spacing: .04em; text-transform: uppercase; color: var(--ink-3); margin: 8px 0 2px; }
+.rel-rows { list-style: none; padding: 0; margin: 0; }
+.rel-row { display: grid; grid-template-columns: minmax(0, 1fr) 92px 96px minmax(0, 250px); gap: 12px; align-items: baseline; padding: 5px 0; border-bottom: 1px solid var(--line); }
+.rel-node { overflow-wrap: anywhere; }
+.rel-count, .rel-date { text-align: right; white-space: nowrap; }
+.rel-evidence { display: flex; flex-wrap: wrap; gap: 4px 10px; }
+.rel-evidence .link { font-size: 12.5px; }
+.lineage { list-style: none; padding: 0; margin: 0; }
+.lineage-row { display: grid; grid-template-columns: 96px 70px 62px minmax(0, 1fr) auto; gap: 10px; align-items: baseline; padding: 4px 0; }
+.lineage-row.first { border-top: 1px solid var(--line); margin-top: 4px; padding-top: 8px; }
+.lineage-title { overflow-wrap: anywhere; }
 .node-title { font: 600 16px/1.3 var(--display); margin: 0 0 2px; word-break: break-word; }
-.plain { list-style: none; padding: 0; margin: 0 0 8px; }
-.plain li { padding: 4px 0; border-bottom: 1px solid var(--line); }
-.graph-side .btn { margin-top: 12px; }
 
 @media (max-width: 900px) {
   .body { grid-template-columns: 1fr; }
   .rail { display: none; }
-  .graph { grid-template-columns: 1fr; }
-  .graph-side { border-left: 0; padding-left: 0; }
+  .rel-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .lineage-row { grid-template-columns: 70px minmax(0, 1fr) auto; }
+  .lineage-day, .lineage-kind { display: none; }
 }
 
 /* ---------- art + context ---------- */

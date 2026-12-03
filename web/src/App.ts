@@ -36,7 +36,12 @@ const initialTab = (): string => {
 }
 
 const Seed = Schema.Struct({ n: Schema.Number, text: Schema.String })
-const NodeSeed = Schema.Struct({ n: Schema.Number, id: Schema.NullOr(Schema.Number) })
+// What the Graph page opens on: a node, a thread, or (both null) the most recent thread.
+const SubjectSeed = Schema.Struct({
+  n: Schema.Number,
+  node: Schema.NullOr(Schema.Number),
+  thread: Schema.NullOr(Schema.Number)
+})
 
 export const AppMessage = UiSchema.TaggedEnum({
   SelectedTab: { value: Schema.String },
@@ -45,7 +50,7 @@ export const AppMessage = UiSchema.TaggedEnum({
   CompletedSetPaused: {},
   FailedSetPaused: { reason: Schema.String },
   RequestedWorkbenchPage: { text: Schema.String },
-  RequestedGraphPage: { id: Schema.Number },
+  RequestedGraphPage: { node: Schema.NullOr(Schema.Number), thread: Schema.NullOr(Schema.Number) },
   RequestedAskPage: { question: Schema.String },
   RequestedSearchPage: { q: Schema.String },
   ClickedHelp: {},
@@ -93,7 +98,7 @@ const AppModel = Schema.Struct({
   work: Seed,
   ask: Seed,
   search: Seed,
-  graph: NodeSeed
+  graph: SubjectSeed
 })
 
 const bump = <A extends { readonly n: number }>(seed: A, patch: Omit<A, "n">): A => ({ ...seed, ...patch, n: seed.n + 1 })
@@ -114,7 +119,7 @@ export const App = Html.component({
     work: { n: 0, text: "" },
     ask: { n: 0, text: "" },
     search: { n: 0, text: "" },
-    graph: { n: 0, id: null }
+    graph: { n: 0, node: null, thread: null }
   }),
   update: {
     SelectedTab: ($, { value }) => $.evolve({ tab: value }).run(RememberTab.make({ tab: value }).pipe(Command.asNoop)),
@@ -127,8 +132,8 @@ export const App = Html.component({
     FailedSetPaused: ($) => $.evolve({ paused: null }),
     RequestedWorkbenchPage: ($, { text }) =>
       $.evolve({ tab: "work", work: bump($.model.work, { text }) }).run(RememberTab.make({ tab: "work" }).pipe(Command.asNoop)),
-    RequestedGraphPage: ($, { id }) =>
-      $.evolve({ tab: "graph", graph: bump($.model.graph, { id }) }).run(RememberTab.make({ tab: "graph" }).pipe(Command.asNoop)),
+    RequestedGraphPage: ($, { node, thread }) =>
+      $.evolve({ tab: "graph", graph: bump($.model.graph, { node, thread }) }).run(RememberTab.make({ tab: "graph" }).pipe(Command.asNoop)),
     RequestedAskPage: ($, { question }) =>
       $.evolve({ tab: "ask", ask: bump($.model.ask, { text: question }) }).run(RememberTab.make({ tab: "ask" }).pipe(Command.asNoop)),
     RequestedSearchPage: ($, { q }) =>
@@ -221,7 +226,7 @@ export const App = Html.component({
                   TodayPage(s, {
                     key: "today",
                     onEmit: {
-                      RequestedGraph: ({ id }) => AppMessage.RequestedGraphPage({ id }),
+                      RequestedGraph: ({ id }) => AppMessage.RequestedGraphPage({ node: id, thread: null }),
                       RequestedWorkbench: ({ text }) => AppMessage.RequestedWorkbenchPage({ text })
                     }
                   })
@@ -231,7 +236,10 @@ export const App = Html.component({
                 h.keepAlive((s) =>
                   ThreadsPage(s, {
                     key: "threads",
-                    onEmit: { RequestedWorkbench: ({ text }) => AppMessage.RequestedWorkbenchPage({ text }) }
+                    onEmit: {
+                      RequestedWorkbench: ({ text }) => AppMessage.RequestedWorkbenchPage({ text }),
+                      RequestedGraph: ({ thread }) => AppMessage.RequestedGraphPage({ node: null, thread })
+                    }
                   })
                 )
               ),
@@ -261,8 +269,11 @@ export const App = Html.component({
                   (s) =>
                     GraphPage(s, {
                       key: `graph-${model.graph.n}`,
-                      props: { initialSelected: model.graph.id },
-                      onEmit: { RequestedAsk: ({ question }) => AppMessage.RequestedAskPage({ question }) }
+                      props: { initialNode: model.graph.node, initialThread: model.graph.thread },
+                      onEmit: {
+                        RequestedAsk: ({ question }) => AppMessage.RequestedAskPage({ question }),
+                        RequestedSearch: ({ q }) => AppMessage.RequestedSearchPage({ q })
+                      }
                     })
                 )
               ),
@@ -278,7 +289,7 @@ export const App = Html.component({
                       props: { initialQuery: model.search.text },
                       onEmit: {
                         RequestedWorkbench: ({ text }) => AppMessage.RequestedWorkbenchPage({ text }),
-                        RequestedGraph: ({ id }) => AppMessage.RequestedGraphPage({ id })
+                        RequestedGraph: ({ id }) => AppMessage.RequestedGraphPage({ node: id, thread: null })
                       }
                     })
                 )
