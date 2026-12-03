@@ -99,6 +99,12 @@ agent. That's the evidence for whether personal context improves agent work.
 
 ## MCP tools
 
+You don't need MCP for context on every prompt: the hooks deliver that. MCP adds tools the agent
+can call when it wants more. Codex gets the server from `gizmo hook install`. For Claude Code run
+`claude mcp add --scope user gizmo -- "C:\path\to\gizmo.exe" mcp`; for Copilot in VS Code add
+`{"servers": {"gizmo": {"type": "stdio", "command": "C:\\path\\to\\gizmo.exe", "args": ["mcp"]}}}` to
+`.vscode/mcp.json` or your user MCP settings; in Copilot CLI use `/mcp add`.
+
 `gizmo.exe mcp` is a stdio MCP server that talks to the running Gizmo. Tools:
 
 | Tool | Use |
