@@ -106,47 +106,22 @@ pub async fn team_push(port: u16, remote: &str) -> Result<()> {
 }
 
 pub fn install_hook() -> Result<()> {
-    let hooks = PathBuf::from(git(&["rev-parse", "--git-path", "hooks"])?);
-    std::fs::create_dir_all(&hooks)?;
-    let exe = std::env::current_exe()?
-        .to_string_lossy()
-        .replace('\\', "/");
-    add_hook_line(
-        &hooks,
-        "post-commit",
-        &format!("\"{exe}\" commit >/dev/null 2>&1 &  # gizmo"),
-    )?;
-    // $1 is the remote being pushed to. In the background so a push never waits on Gizmo.
-    add_hook_line(
-        &hooks,
-        "pre-push",
-        &format!("\"{exe}\" team-push \"$1\" >/dev/null 2>&1 &  # gizmo"),
-    )?;
     let root = PathBuf::from(git(&["rev-parse", "--show-toplevel"])?);
-    if crate::team::install_fetch(&root)? {
-        println!("git fetch from origin now brings your team's threads (refs/gizmo/*)");
-    }
+    let r = crate::setup::install_repo(&root)?;
+    println!(
+        "{}: commit hook {}, push hook {}, team fetch {}",
+        r.name,
+        on(r.commit),
+        on(r.push),
+        if r.fetch { "on" } else { "off (no origin)" }
+    );
     Ok(())
 }
 
-fn add_hook_line(hooks: &std::path::Path, name: &str, line: &str) -> Result<()> {
-    let hook = hooks.join(name);
-    let existing = std::fs::read_to_string(&hook).unwrap_or_default();
-    if existing.contains("# gizmo") {
-        println!("Gizmo {name} hook already installed in {}", hook.display());
-        return Ok(());
-    }
-    let content = if existing.is_empty() {
-        format!("#!/bin/sh\n{line}\n")
+fn on(b: bool) -> &'static str {
+    if b {
+        "on"
     } else {
-        format!("{}\n{line}\n", existing.trim_end())
-    };
-    std::fs::write(&hook, content)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))?;
+        "off"
     }
-    println!("Installed {}", hook.display());
-    Ok(())
 }

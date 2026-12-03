@@ -13,6 +13,7 @@ mod llm;
 mod mcp;
 mod ocr;
 mod server;
+mod setup;
 #[cfg(feature = "tray")]
 mod shell;
 mod store;
@@ -117,6 +118,33 @@ fn main() -> Result<()> {
             let project = args.iter().any(|a| a == "--project");
             match args.get(2).map(String::as_str) {
                 Some("install") => return gitcap::install_hook(),
+                Some("install-all") | Some("remove-all") => {
+                    let store = store::Store::open(&paths.db_file)?;
+                    let s = if args[2] == "install-all" {
+                        setup::install_all(&store)?
+                    } else {
+                        setup::remove_all(&store)?
+                    };
+                    for a in &s.agents {
+                        let state = match (a.present, a.installed) {
+                            (_, true) => "installed",
+                            (true, false) => "not installed",
+                            (false, false) => "not on this machine",
+                        };
+                        println!("{:<12} {state}", a.name);
+                    }
+                    for r in &s.repos {
+                        println!(
+                            "{:<12} git hooks {}",
+                            r.name,
+                            if r.commit && r.push { "on" } else { "off" }
+                        );
+                    }
+                    println!(
+                        "new repos get git hooks: {}",
+                        if s.auto { "yes" } else { "no" }
+                    );
+                }
                 Some("install-claude") => println!(
                     "Claude Code hooks written to {}",
                     agent::install_claude(project)?.display()
@@ -287,6 +315,9 @@ fn attach_console() {
 
 const HOOK_HELP: &str = "gizmo hook <command> [--project]
 
+  install-all      everything, for this user: agent hooks (Claude Code, Codex, Copilot, for
+                   whichever is installed) and git hooks in every repo Gizmo knows, and new ones
+  remove-all       take every Gizmo hook out again; other hooks and settings are kept
   install          commit and push hooks in the current git repo: captures commits,
                    shares this repo's threads with the team through git
   install-claude   Claude Code   ~/.claude/settings.json      (--project: .claude/settings.json)

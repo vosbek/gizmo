@@ -221,7 +221,7 @@ fn age(ts: i64) -> String {
 
 // ---------------------------------------------------------------- git side
 
-fn git_in(root: &Path, args: &[&str], input: Option<&[u8]>) -> Result<String> {
+pub fn git_in(root: &Path, args: &[&str], input: Option<&[u8]>) -> Result<String> {
     let mut cmd = Command::new("git");
     cmd.args(args)
         .current_dir(root)
@@ -350,6 +350,30 @@ pub fn read_team(root: &Path, branch: &str, me: &str) -> Vec<Handover> {
         .collect();
     out.sort_by_key(|h| std::cmp::Reverse(h.updated));
     out
+}
+
+pub fn has_fetch(root: &Path) -> bool {
+    git_in(root, &["config", "--get-all", "remote.origin.fetch"], None)
+        .unwrap_or_default()
+        .lines()
+        .any(|l| l.trim() == FETCH_SPEC)
+}
+
+/// Undoes `install_fetch`. Refs already fetched stay (they're small and harmless).
+pub fn remove_fetch(root: &Path) -> Result<()> {
+    if has_fetch(root) {
+        git_in(
+            root,
+            &[
+                "config",
+                "--unset-all",
+                "remote.origin.fetch",
+                r"^\+refs/gizmo/\*:refs/gizmo/\*$",
+            ],
+            None,
+        )?;
+    }
+    Ok(())
 }
 
 /// Fetch teammates' handovers with every `git fetch` from origin. Idempotent.

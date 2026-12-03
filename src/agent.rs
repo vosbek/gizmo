@@ -390,8 +390,13 @@ pub fn install_claude(project: bool) -> Result<PathBuf> {
     } else {
         home()?.join(".claude/settings.json")
     };
+    install_claude_at(&path)?;
+    Ok(path)
+}
+
+pub fn install_claude_at(path: &Path) -> Result<()> {
     let exe = exe_path()?;
-    let mut v = load_json(&path)?;
+    let mut v = load_json(path)?;
     let hooks = v
         .as_object_mut()
         .context("settings must be an object")?
@@ -422,8 +427,7 @@ pub fn install_claude(project: bool) -> Result<PathBuf> {
         5,
         None,
     );
-    write_json_with_backup(&path, &v)?;
-    Ok(path)
+    write_json_with_backup(path, &v)
 }
 
 /// Codex CLI: ~/.codex/hooks.json (or .codex/hooks.json), plus the MCP server in config.toml.
@@ -433,6 +437,11 @@ pub fn install_codex(project: bool) -> Result<Vec<PathBuf>> {
     } else {
         home()?.join(".codex")
     };
+    install_codex_at(&base, !project)
+}
+
+/// Hooks in `base`/hooks.json; with `mcp`, also the MCP server in `base`/config.toml.
+pub fn install_codex_at(base: &Path, mcp: bool) -> Result<Vec<PathBuf>> {
     let path = base.join("hooks.json");
     let exe = exe_path()?;
     let mut v = load_json(&path)?;
@@ -470,7 +479,7 @@ pub fn install_codex(project: bool) -> Result<Vec<PathBuf>> {
     write_json_with_backup(&path, &v)?;
 
     let mut written = vec![path];
-    if !project {
+    if mcp {
         let cfg = base.join("config.toml");
         let existing = std::fs::read_to_string(&cfg).unwrap_or_default();
         if !existing.contains("[mcp_servers.gizmo]") {
@@ -490,6 +499,11 @@ pub fn install_copilot(project: bool) -> Result<PathBuf> {
     } else {
         home()?.join(".copilot/hooks/gizmo.json")
     };
+    install_copilot_at(&path)?;
+    Ok(path)
+}
+
+pub fn install_copilot_at(path: &Path) -> Result<()> {
     // Gizmo used to be called Cairn; its hook file would run a second, stale copy.
     let _ = std::fs::remove_file(path.with_file_name("cairn.json"));
     let exe = exe_path()?;
@@ -509,8 +523,7 @@ pub fn install_copilot(project: bool) -> Result<PathBuf> {
             "postToolUse": entry("postToolUse")
         }
     });
-    write_json_with_backup(&path, &v)?;
-    Ok(path)
+    write_json_with_backup(path, &v)
 }
 
 #[cfg(test)]

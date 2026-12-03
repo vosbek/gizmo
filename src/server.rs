@@ -61,6 +61,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/threads/{id}/merge", post(merge_thread))
         .route("/api/threads/{id}/team", get(thread_team))
         .route("/api/team/handover", post(team_handover))
+        .route("/api/setup", get(setup_status))
+        .route("/api/setup/install", post(setup_install))
+        .route("/api/setup/remove", post(setup_remove))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             only_localhost,
@@ -234,6 +237,9 @@ fn register_and_kick(s: &AppState, cwd: &str) {
     if before.is_none() {
         if let Ok(Some(_)) = crate::code::index::register(&s.store, std::path::Path::new(cwd)) {
             s.index_kick.store(true, Ordering::Relaxed);
+            if let Some(root) = crate::code::index::git_root(std::path::Path::new(cwd)) {
+                crate::setup::on_new_repo(&s.store, &root);
+            }
         }
     }
 }
@@ -401,6 +407,9 @@ async fn add_repo(State(s): State<AppState>, Json(r): Json<AddRepo>) -> ApiResul
         ));
     }
     s.index_kick.store(true, Ordering::Relaxed);
+    if let Some(root) = crate::code::index::git_root(std::path::Path::new(r.path.trim())) {
+        crate::setup::on_new_repo(&s.store, &root);
+    }
     Ok(Json(json!({ "id": id })))
 }
 
@@ -514,6 +523,31 @@ async fn merge_thread(
 ) -> ApiResult {
     crate::threads::merge(&s.store, id, m.into).map_err(err)?;
     Ok(Json(json!({ "ok": true })))
+}
+
+async fn setup_status(State(s): State<AppState>) -> ApiResult {
+    let store = s.store.clone();
+    let st = tokio::task::spawn_blocking(move || crate::setup::status(&store))
+        .await
+        .map_err(|e| err(e.into()))?
+        .map_err(err)?;
+    Ok(Json(json!(st)))
+}
+async fn setup_install(State(s): State<AppState>) -> ApiResult {
+    let store = s.store.clone();
+    let st = tokio::task::spawn_blocking(move || crate::setup::install_all(&store))
+        .await
+        .map_err(|e| err(e.into()))?
+        .map_err(err)?;
+    Ok(Json(json!(st)))
+}
+async fn setup_remove(State(s): State<AppState>) -> ApiResult {
+    let store = s.store.clone();
+    let st = tokio::task::spawn_blocking(move || crate::setup::remove_all(&store))
+        .await
+        .map_err(|e| err(e.into()))?
+        .map_err(err)?;
+    Ok(Json(json!(st)))
 }
 
 #[derive(Deserialize)]
